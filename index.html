@@ -712,7 +712,8 @@ function render(s){
   $('ainBox').classList.toggle('stale', !!s.ain_stale);
   setText('ainSub', s.ain_stale
     ? '读数已过期 · 不是当前值'
-    : `原始 ${s.ain_raw ?? '—'} LSB · 未标定`);
+    : `原始 ${s.ain_raw ?? '—'} mV · 力值未标定 · 周期 ${s.sample_interval_ms_mean ?? '—'} ms · `
+      + `通信 ${s.comm_ms ?? '—'} ms · 漏周期 ${s.sample_missed_periods ?? 0} · 失败 ${s.sample_failures ?? 0}`);
   setText('ainTime', s.ain_ts
     ? new Date(s.ain_ts * 1000).toLocaleTimeString('zh-CN', {hour12:false})
     : '—');

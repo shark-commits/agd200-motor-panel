@@ -19,6 +19,8 @@
 """
 
 import argparse
+from collections import deque
+from datetime import datetime, timezone
 import json
 import os
 import sys
@@ -158,10 +160,8 @@ PARK_SPEED = 4000          # 归位用的低速，别用高速冲撞
 #   4 000 counts/s 滑 1 143，8 000 滑 2 536，16 000 滑 5 051
 # 换算下来滑行时间约 0.30~0.32 s，与速度基本无关。留 1.2 倍余量。
 STOP_TIME = 0.32
-# 页面每 200 ms 轮询一次；留到 2.5 s 是为了容忍浏览器后台标签被节流
-# 模拟输入换算：AGD200 模拟输入 12 bit、±12 V（手册 p8/p34），
-# 即 24 V / 4096 = 5.859 mV/LSB。这是按手册推算，未用信号源标定过。
-AIN_MV_PER_LSB = 24000.0 / 4096.0
+# 页面刷新与采集解耦。20 ms 是首轮主机采样目标，实际周期和耗时由遥测给出。
+SAMPLE_PERIOD_S = 0.020
 AIN_CHANNEL = 1          # AInPort[1]：力反馈用的那一路
 PAGE_TIMEOUT = 2.5
 CONNECT_TIMEOUT = 40     # 超过这个时长就认为会话被占，提示断电
@@ -232,6 +232,14 @@ class Controller:
         self._ain_raw = None
         self._ain_ts = 0.0
         self._ain_err = None
+        self._sample_thread = None
+        self._sample_stop = threading.Event()
+        self._sample_seq = 0
+        self._sample_latest = None
+        self._sample_intervals = deque(maxlen=500)
+        self._sample_missed = 0
+        self._sample_failures = 0
+        self._sample_last_mono = None
         threading.Thread(target=self._page_watchdog, daemon=True).start()
 
     # ---------- 会话 ----------
@@ -271,11 +279,28 @@ class Controller:
             with self.lock:
                 self.ctx, self.api, self.ct, self.ar, self.ctl = ctx, api, ct, ar, ctl
                 self.connected = True
+                self._sample_seq = 0
+                self._sample_latest = None
+                self._sample_intervals.clear()
+                self._sample_missed = 0
+                self._sample_failures = 0
+                self._sample_last_mono = None
+                self._ain_raw = None
+                self._ain_ts = 0.0
+                self._ain_err = None
+                self._sample_stop.clear()
+                self._sample_thread = threading.Thread(
+                    target=self._sample_loop, name="agd200-sampler", daemon=True)
+                self._sample_thread.start()
             return True, "已连接 %s" % self.ip
         finally:
             self._connecting = False
 
     def close(self):
+        self._sample_stop.set()
+        worker = self._sample_thread
+        if worker and worker is not threading.current_thread():
+            worker.join(timeout=2.0)
         with self.lock:
             if self.ctx:
                 try:
@@ -357,24 +382,75 @@ class Controller:
         return str(self.call_raw(name))
 
     # ---------- 状态 ----------
-    def _read_ain(self):
-        """读 AInPort[channel]，与状态读取共用同一把锁串行执行。
-
-        成功就更新缓存；失败保留最后一次成功值并标记过期。
-        这样拔掉通信后界面不会把一个旧读数当成当前值。
-        """
-        if not self.connected or self.ctl is None:
-            self._ain_err = "未连接控制器"
-            return
+    def _collect_sample_locked(self):
+        """一次串行采集：状态 bulk read 与 AInPort 读数共用该记录时间戳。"""
+        started = time.monotonic()
+        wall = time.time()
+        vals = ab.bulk_read(self.api, self.ctl, STATUS_KEYS)
+        if vals is not None and len(vals) == len(STATUS_KEYS):
+            d = dict(zip(STATUS_KEYS, vals))
+        else:
+            d = {k: self.rd(k).get("value") for k in STATUS_KEYS}
+        ain_err = None
+        ain_read_started = time.monotonic()
         try:
             io = self.ctl.GetIO(self.ar.A)
-            port = getattr(io, "AInPort")
-            raw = int(port[AIN_CHANNEL])
-            self._ain_raw = raw
-            self._ain_ts = time.time()
-            self._ain_err = None
+            ain = int(getattr(io, "AInPort")[AIN_CHANNEL])
         except Exception as exc:
-            self._ain_err = "%s: %s" % (type(exc).__name__, exc)
+            ain = None
+            ain_err = "%s: %s" % (type(exc).__name__, exc)
+        finished = time.monotonic()
+        interval = None if self._sample_last_mono is None else (started - self._sample_last_mono)
+        if interval is not None and interval > 0:
+            self._sample_intervals.append(interval)
+            if interval > SAMPLE_PERIOD_S:
+                self._sample_missed += max(0, round(interval / SAMPLE_PERIOD_S) - 1)
+        self._sample_last_mono = started
+        self._sample_seq += 1
+        comm_ms = (finished - started) * 1000.0
+        failed = ain is None or any(d.get(k) is None for k in
+                                    ("APos", "AMotorOn", "AConFlt", "AMotionStat"))
+        if failed:
+            self._sample_failures += 1
+        if ain is not None:
+            self._ain_raw = ain
+            self._ain_ts = wall
+            self._ain_err = None
+        if ain_err:
+            self._ain_err = ain_err
+        self._sample_latest = {
+            **d,
+            "ain_raw": self._ain_raw,
+            # AInPort[1] is already in mV per the 2026-12-04 measured calibration.
+            "ain_mv": self._ain_raw,
+            "ain_ts": self._ain_ts,
+            "ain_err": self._ain_err,
+            "sample_seq": self._sample_seq,
+            "sample_time_utc": datetime.fromtimestamp(wall, timezone.utc).isoformat(),
+            "sample_mono_s": started,
+            "comm_ms": round(comm_ms, 3),
+            "ain_read_offset_ms": round((ain_read_started - started) * 1000.0, 3),
+            "sample_failed": failed,
+        }
+
+    def _sample_loop(self):
+        """独立采集节拍；所有 SDK 调用仍由 self.lock 串行化。"""
+        deadline = time.monotonic()
+        while not self._sample_stop.is_set():
+            with self.lock:
+                if not self.connected or self.ctl is None:
+                    break
+                try:
+                    self._collect_sample_locked()
+                except Exception as exc:
+                    self._sample_failures += 1
+                    self._ain_err = "%s: %s" % (type(exc).__name__, exc)
+            deadline += SAMPLE_PERIOD_S
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                deadline = time.monotonic()
+            else:
+                self._sample_stop.wait(remaining)
 
     def status(self, jog_id=None):
         """jog_id 匹配当前点动时才续心跳。
@@ -387,14 +463,13 @@ class Controller:
         with self.lock:
             if not self.connected:
                 return {"connected": False, "error": "未连接控制器"}
-            # 一次 SendBulkCommandString 读回全部通道，比逐条快一个数量级。
-            with self.lock:
-                vals = ab.bulk_read(self.api, self.ctl, STATUS_KEYS)
-            if vals is not None:
-                d = dict(zip(STATUS_KEYS, vals))
+            d = self._sample_latest or {}
+            intervals = sorted(self._sample_intervals)
+            if intervals:
+                p95 = intervals[min(len(intervals) - 1, int((len(intervals) - 1) * 0.95))]
+                interval_mean = sum(intervals) / len(intervals)
             else:
-                d = {k: self.rd(k).get("value") for k in STATUS_KEYS}
-            self._read_ain()
+                p95 = interval_mean = None
             fault = d.get("AConFlt")
             pos = d.get("APos")
             rev, fwd = d.get("ARevPLim"), d.get("AFwdPLim")
@@ -420,11 +495,22 @@ class Controller:
                 "rev": rev,
                 "fwd": fwd,
                 "ain_raw": self._ain_raw,
-                "ain_mv": (None if self._ain_raw is None
-                           else round(self._ain_raw * AIN_MV_PER_LSB, 2)),
+                "ain_mv": d.get("ain_mv"),
                 "ain_ts": self._ain_ts,
                 "ain_stale": bool(self._ain_err) or self._ain_raw is None,
                 "ain_err": self._ain_err,
+                "sample_seq": d.get("sample_seq"),
+                "sample_time_utc": d.get("sample_time_utc"),
+                "sample_mono_s": d.get("sample_mono_s"),
+                "sample_age_ms": (None if d.get("sample_mono_s") is None else
+                                  round((time.monotonic() - d["sample_mono_s"]) * 1000, 1)),
+                "comm_ms": d.get("comm_ms"),
+                "ain_read_offset_ms": d.get("ain_read_offset_ms"),
+                "sample_failed": d.get("sample_failed"),
+                "sample_interval_ms_mean": (None if interval_mean is None else round(interval_mean * 1000, 2)),
+                "sample_interval_ms_p95": (None if p95 is None else round(p95 * 1000, 2)),
+                "sample_missed_periods": self._sample_missed,
+                "sample_failures": self._sample_failures,
             }
 
     def guard_motion(self):
