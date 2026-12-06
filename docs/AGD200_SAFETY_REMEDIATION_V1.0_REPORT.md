@@ -6,7 +6,7 @@
 | --- | --- |
 | 目标分支 | `codex/safety-and-sampling` |
 | 本轮基线 | `8111113621653248ac2052c41678ebf1ca4c3b58`（安全整改与采集测试） |
-| 本报告状态 | 退出失败闭锁补充实现及本地检查完成；最新补丁的远端 CI 待运行；WinForms 人工操作验收和真实仪器验收待完成 |
+| 本报告状态 | 退出失败闭锁补充实现及远端 CI 完成；WinForms 人工操作验收和真实仪器验收待完成 |
 | 自动归底参数 | `PARK_VERIFIED = False`；`PARK_POSITION_TOLERANCE_COUNTS = 0` |
 | 合并状态 | 不合并 `main` |
 
@@ -31,7 +31,7 @@
 | WinForms 宿主构建 | 成功，0 错误、1 个 `WindowsBase` 版本冲突警告 | 本地及远端构建均有同一 `MSB3277` 警告，涉及 WebView2 WPF 引用 |
 | 历史 GitHub Actions Run #2 | **通过** | [Windows workflow run #2](https://github.com/shark-commits/agd200-motor-panel/actions/runs/47644915568)，提交 `b622f8d58c3016629cc1569dd75ed6d0cc9ed46c`；Python 56/56、WinForms 构建 0 错误、1 个 `WindowsBase 4.0.0.0 / 5.0.0.0` 冲突警告 |
 | GitHub Actions Run #3 | **通过** | [Windows workflow run #3](https://github.com/shark-commits/agd200-motor-panel/actions/runs/47647128886)，提交 `a07c692f3255fa5153098c6c4d7d4136a32483f1`；Python 61/61、C# 退出检查 7/7、WinForms 构建成功，0 错误、1 个 `MSB3277` 警告 |
-| 最新补丁的 GitHub Actions | **待运行** | 包含控制台 Ctrl+C 断连失败重试用例，推送后需要确认新 run |
+| GitHub Actions Run #4 | **通过** | [Windows workflow run #4](https://github.com/shark-commits/agd200-motor-panel/actions/runs/47647745282)，提交 `1a78ef70c2b58c64c568164eceb08d824507f210`；Python 62/62、C# 退出检查 7/7、WinForms 构建成功，0 错误、1 个 `MSB3277` 警告 |
 | 厂商桥接断连确认 | **外部依赖已在本机补充** | [`AGD200_BRIDGE_CLOSE_ACK.md`](AGD200_BRIDGE_CLOSE_ACK.md) 记录接口；该 `api_bridge` 不属于此 Git 仓库，必须在部署源码中同步。旧版桥接缺少确认接口时上位机失败闭锁 |
 | WinForms 窗口人工关闭验收 | **待执行** | 需在无真实控制器或受控模拟后端下验证提示、留窗、重试和成功退出 |
 | 真实 AGD200 与运动机构 | **未验收** | 没有连接或驱动真实设备 |
@@ -63,7 +63,7 @@ PARK_POSITION_TOLERANCE_COUNTS = 0
 
 ## 未完成的收口项
 
-1. 确认最新补丁的 GitHub Actions 通过；保留并单独跟踪 `MSB3277` 警告。
+1. 保留并单独跟踪 `MSB3277` 警告，后续排查 WebView2 WPF 引用。
 2. 将厂商桥接确认接口同步到其正式版本管理和目标部署环境。
 3. 完成 WinForms 人工退出验收，并将每一步结果、软件版本和环境补记到本报告。
 4. 由现场实验人员完成并审核正、反方向停车距离记录及硬件安全检查。
