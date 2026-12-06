@@ -22,6 +22,7 @@ internal static class Program
     private const string Title = "AGD200 控制面板";
 
     private static Process? _backend;
+    private static int? _shutdownBackendPid;
 
     [STAThread]
     private static void Main()
@@ -139,8 +140,9 @@ internal static class Program
                     form.Enabled = true;
                     form.Text = Title;
                     MessageBox.Show(
-                        "控制器退出流程已返回成功，但 10 秒内未能确认后端进程关闭。\n\n" +
-                        "程序将保持打开。请检查后端状态后再重试；不要通过任务管理器强制结束后端。",
+                        "无法确认安全退出\n\n" +
+                        "10 秒内未能确认后端已释放控制器会话并退出。程序将保持打开；" +
+                        "请检查后端状态后再重试，不要通过任务管理器强制结束后端。",
                         Title, MessageBoxButtons.OK, MessageBoxIcon.Warning,
                         MessageBoxDefaultButton.Button1);
                     return;
@@ -157,7 +159,7 @@ internal static class Program
                 form.Enabled = true;
                 form.Text = Title;
                 MessageBox.Show(
-                    "无法安全自动归底\n\n" + msg + "\n\n" +
+                    "无法确认安全退出\n\n" + msg + "\n\n" +
                     "当前伺服可能仍处于使能状态。为避免动子意外下落，程序将保持打开；" +
                     "请留在程序中人工处理。\n\n" +
                     "软件急停会立即停止并断力，动子可能下落；它不能替代硬件急停和机械防护。",
@@ -179,10 +181,9 @@ internal static class Program
     /// </summary>
     private static async Task<(bool ok, string msg)> ParkAndDisableAsync()
     {
-        if (!PortOpen())
-        {
-            return (true, "后端没有在运行，直接退出");
-        }
+        _shutdownBackendPid = null;
+        var backendCheck = ShutdownExitPolicy.CheckBackendAvailability(PortOpen());
+        if (!backendCheck.ok) return backendCheck;
 
         var url = $"http://127.0.0.1:{Port}/api/shutdown";
         try
@@ -198,6 +199,11 @@ internal static class Program
             var ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
             if (ok)
             {
+                if (root.TryGetProperty("backend_pid", out var pidEl) &&
+                    pidEl.TryGetInt32(out var backendPid) && backendPid > 0)
+                {
+                    _shutdownBackendPid = backendPid;
+                }
                 if (root.TryGetProperty("skipped", out var skip) && skip.ValueKind == JsonValueKind.True)
                 {
                     var note = root.TryGetProperty("note", out var n) ? n.ToString() : "无需归位";
@@ -311,23 +317,25 @@ internal static class Program
     {
         if (_backend is not null)
         {
-            try
-            {
-                return _backend.WaitForExit((int)timeout.TotalMilliseconds);
-            }
-            catch
-            {
-                return true;   // 已经退出或无权访问
-            }
+            var backend = _backend;
+            return ShutdownExitPolicy.ConfirmProcessExit(
+                () => backend.WaitForExit((int)timeout.TotalMilliseconds));
         }
 
-        // 端口由既有后台进程提供时也要等它自行完成会话释放并退出。
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
+        // 复用外部后端时没有启动时保存的 Process 句柄，使用成功关闭响应返回的
+        // PID 重新取得进程句柄。没有 PID 或不能读取进程状态都不能放行。
+        return ShutdownExitPolicy.ConfirmProcessExit(_shutdownBackendPid, pid =>
         {
-            if (!PortOpen()) return true;
-            Thread.Sleep(100);
-        }
-        return !PortOpen();
+            try
+            {
+                using var backend = Process.GetProcessById(pid);
+                return backend.WaitForExit((int)timeout.TotalMilliseconds);
+            }
+            catch (ArgumentException)
+            {
+                // 返回的 PID 已不存在，是进程退出的确认结果。
+                return true;
+            }
+        });
     }
 }

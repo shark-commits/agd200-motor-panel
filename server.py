@@ -311,14 +311,32 @@ class Controller:
         worker = self._sample_thread
         if worker and worker is not threading.current_thread():
             worker.join(timeout=2.0)
+            if worker.is_alive():
+                return {"ok": False, "error": "采集线程未能在超时内停止，控制器会话保持打开"}
         with self.lock:
-            if self.ctx:
-                try:
-                    self.ctx.__exit__(None, None, None)
-                except Exception:
-                    pass
+            if self.ctx is None:
+                if self.connected:
+                    return {"ok": False, "error": "连接状态仍为已连接，但会话句柄缺失"}
+                return {"ok": True, "already_closed": True}
+            try:
+                self.ctx.__exit__(None, None, None)
+            except Exception as exc:
+                # 清理失败时保留 ctx/connected，不能向调用方谎报断连成功。
+                return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+            close_status = getattr(ab, "last_session_close_result", None)
+            if not callable(close_status):
+                return {"ok": False, "error": "厂商桥接不支持确认控制器会话是否已释放"}
+            try:
+                result = close_status()
+            except Exception as exc:
+                return {"ok": False, "error": "读取会话释放结果失败：%s: %s" %
+                        (type(exc).__name__, exc)}
+            if not isinstance(result, dict) or not result.get("ok"):
+                detail = result.get("error", "桥接未确认会话已释放") if isinstance(result, dict) else repr(result)
+                return {"ok": False, "error": detail}
             self.ctx = None
             self.connected = False
+            return {"ok": True}
 
     def _emergency_stop(self, reason):
         """自动停止的统一入口（页面失联 / 逼近限位 / 读不到位置）。
@@ -1108,16 +1126,23 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _spawn_backend_exit():
-        """让 HTTP 响应先发出去，再体面退出后端、释放控制器会话槽位。
+        """先回 HTTP，再确认释放控制器会话，最后结束后端进程。
 
-        被 Kill 的话槽位会占约 150 秒，下次开面板就连不上。
+        会话释放失败时保留后端，让宿主的等待超时路径阻止窗口退出。
         """
         def _bye():
             time.sleep(0.7)
             try:
-                CTRL.close()
-            finally:
-                os._exit(0)
+                result = CTRL.close()
+            except Exception as exc:
+                out("后端退出中断：关闭控制器会话时异常：%s: %s" %
+                    (type(exc).__name__, exc))
+                return
+            if not isinstance(result, dict) or not result.get("ok"):
+                detail = result.get("error", "关闭函数未确认成功") if isinstance(result, dict) else repr(result)
+                out("后端退出中断：控制器会话未确认释放：%s" % detail)
+                return
+            os._exit(0)
 
         worker = threading.Thread(target=_bye, name="agd200-backend-exit", daemon=True)
         worker.start()
@@ -1136,12 +1161,14 @@ class Handler(BaseHTTPRequestHandler):
             # 确认没有控制器会话时无需归位，可释放后端并退出。
             if not CTRL.connected:
                 out = {"ok": True, "skipped": True,
-                       "note": "未连接控制器，无需归位"}
+                       "note": "未连接控制器，无需归位",
+                       "backend_pid": os.getpid()}
                 self._spawn_backend_exit()
                 return out
             out = CTRL.shutdown()
             if out.get("ok"):
                 out["will_exit"] = True
+                out["backend_pid"] = os.getpid()
                 self._spawn_backend_exit()
             return out
         if not CTRL.connected:

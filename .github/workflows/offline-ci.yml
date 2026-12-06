@@ -36,5 +36,8 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - name: Run shutdown safety policy checks
+        run: dotnet run --project tests/ShutdownExitPolicyChecks/ShutdownExitPolicyChecks.csproj --configuration Release
+
       - name: Build WinForms host
         run: dotnet build host/MotorPanelHost.csproj --configuration Release --nologo

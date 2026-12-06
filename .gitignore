@@ -3,6 +3,8 @@ dist/
 build/
 host/bin/
 host/obj/
+tests/ShutdownExitPolicyChecks/bin/
+tests/ShutdownExitPolicyChecks/obj/
 *.pyc
 __pycache__/
 

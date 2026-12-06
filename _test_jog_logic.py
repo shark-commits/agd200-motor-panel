@@ -19,6 +19,8 @@ fake_bridge.connection_hint = lambda: "离线测试桥接"
 fake_bridge.read_value = lambda *_args, **_kwargs: {"value": None, "raw": "offline"}
 fake_bridge.action = lambda *_args, **_kwargs: (False, "离线测试未配置命令")
 fake_bridge.bulk_read = lambda *_args, **_kwargs: []
+fake_bridge._close_result = {"ok": True}
+fake_bridge.last_session_close_result = lambda: dict(fake_bridge._close_result)
 sys.modules["agito_bridge"] = fake_bridge
 
 import server as S
@@ -412,8 +414,55 @@ check("17e 退出被拒后不卸力且不结束后端", F.motor == 1
       "motor=%s actions=%s exits=%s" % (F.motor, F.actions, exit_requests))
 
 # ---------- 17f 后端退出流程先关闭会话，再退出进程 ----------
+class FakeSession:
+    def __init__(self, fail=False):
+        self.fail = fail
+
+    def __exit__(self, *_args):
+        if self.fail:
+            raise RuntimeError("模拟 Disconnect 失败")
+        return False
+
+c = fresh()
+c.ctx = FakeSession()
+fake_bridge._close_result = {"ok": True}
+r_close = c.close()
+check("17f close 确认会话关闭后清除连接状态",
+      r_close.get("ok") is True and c.connected is False and c.ctx is None, str(r_close))
+
+c = fresh()
+c.ctx = FakeSession(fail=True)
+fake_bridge._close_result = {"ok": True}
+ctx_before = c.ctx
+r_close = c.close()
+check("17g 会话释放异常时保留连接状态",
+      r_close.get("ok") is False and c.connected is True and c.ctx is ctx_before, str(r_close))
+
+c = fresh()
+c.ctx = FakeSession()
+fake_bridge._close_result = {"ok": False, "error": "模拟 Disconnect 返回失败"}
+ctx_before = c.ctx
+r_close = c.close()
+check("17g1 桥接报告断连失败时保留连接状态",
+      r_close.get("ok") is False and c.connected is True and c.ctx is ctx_before, str(r_close))
+fake_bridge._close_result = {"ok": True}
+
+c = fresh()
+c.ctx = FakeSession()
+close_status_fn = fake_bridge.last_session_close_result
+del fake_bridge.last_session_close_result
+ctx_before = c.ctx
+r_close = c.close()
+fake_bridge.last_session_close_result = close_status_fn
+check("17g2 旧桥接缺少断连确认接口时失败闭锁",
+      r_close.get("ok") is False and c.connected is True and c.ctx is ctx_before, str(r_close))
+
 closed = []
-S.CTRL = types.SimpleNamespace(close=lambda: closed.append("session_closed"))
+def close_success():
+    closed.append("session_closed")
+    return {"ok": True}
+
+S.CTRL = types.SimpleNamespace(close=close_success)
 exit_codes = []
 old_exit, old_sleep = S.os._exit, S.time.sleep
 S.os._exit = lambda code: exit_codes.append(code)
@@ -421,10 +470,16 @@ S.time.sleep = lambda _seconds: None
 try:
     worker = S.Handler._spawn_backend_exit()
     worker.join()
+    check("17h 会话确认释放后结束后端", closed == ["session_closed"]
+          and exit_codes == [0], "closed=%s exit=%s" % (closed, exit_codes))
+
+    exit_codes.clear()
+    S.CTRL = types.SimpleNamespace(close=lambda: {"ok": False, "error": "模拟断连失败"})
+    worker = S.Handler._spawn_backend_exit()
+    worker.join()
+    check("17i 会话释放失败时后端保持运行", exit_codes == [], "exit=%s" % exit_codes)
 finally:
     S.os._exit, S.time.sleep = old_exit, old_sleep
-check("17f 后端先断开控制器会话再退出", closed == ["session_closed"]
-      and exit_codes == [0], "closed=%s exit=%s" % (closed, exit_codes))
 
 
 # ---------- 18. 卸力和归位失败必须保持伺服 ----------
