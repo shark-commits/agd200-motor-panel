@@ -23,8 +23,10 @@ class Fake:
         self.read_fail = False       # 读位置失败
         self.reject_stop = False     # AStop 被拒
         self.ignore_stop = False     # AStop 了但还在动
-        self.ain = 17                # 模拟输入原始 LSB
+        self.ain = 17                # 模拟输入工程单位 mV
         self.ain_fail = False        # GetIO 读失败
+        self.reject_disable = False  # AMotorOn=0 被拒
+        self.ignore_disable = False  # 命令接受但伺服仍使能
         self.move_target = None      # ABegin 后逐步靠向这个位置
         self.actions = []
 
@@ -93,7 +95,11 @@ def fake_action(api, ctl, cmd):
         F.stat = 1
         return True, "OK"
     if cmd.startswith("AMotorOn="):
-        F.motor = int(cmd.split("=")[1])
+        value = int(cmd.split("=")[1])
+        if value == 0 and F.reject_disable:
+            return False, "ERR 8 拒绝下使能"
+        if not (value == 0 and F.ignore_disable):
+            F.motor = value
         return True, "OK"
     return True, "OK"
 
@@ -114,6 +120,9 @@ def fresh():
     F.read_fail = False
     F.reject_stop = False
     F.ignore_stop = False
+    F.ain_fail = False
+    F.reject_disable = False
+    F.ignore_disable = False
     F.move_target = None
     F.actions = []
     c = S.Controller("127.0.0.1")
@@ -121,6 +130,7 @@ def fresh():
     c.api = object()
     c.ctl = FakeCtl(F)
     c.ar = FakeAxis()
+    c._collect_sample_locked()
     return c
 
 
@@ -197,6 +207,10 @@ check("7b 发起者轮询会续心跳", c._last_poll > t0, "t0=%s now=%s" % (t0,
 c.jog_stop("G")
 
 # ---------- 8. 关窗口：已在最下方 ----------
+# 测试可临时模拟完成停车距离实测；产品默认值保持未验证并锁定卸力。
+check("7c 未验证前默认锁定正常卸力", S.PARK_VERIFIED is False, str(S.PARK_VERIFIED))
+S.PARK_VERIFIED = True
+S.PARK_POSITION_TOLERANCE_COUNTS = 300
 c = fresh()
 F.pos = 0          # fwd=60，gap=60 很小
 r = c.shutdown()
@@ -210,14 +224,36 @@ r = c.shutdown()
 check("9 高处先归位再卸力", r.get("ok") is True and r.get("moved_to_bottom") is True,
       str(r) + " actions=" + str(F.actions[:6]))
 check("9b 卸力后 AMotorOn=0", F.motor == 0, "motor=%s" % F.motor)
+S.PARK_VERIFIED = False
+S.PARK_POSITION_TOLERANCE_COUNTS = 0
 
-# ---------- 10. 关窗口：归位失败要报错 ----------
+# ---------- 10. 负停车间隙（APos 越过正向软限位）禁止卸力 ----------
+c = fresh()
+F.pos = F.fwd + 1
+try:
+    c.disable()
+    check("10 越过正向限位禁止卸力", False, "没有拒绝")
+except RuntimeError as exc:
+    check("10 越过正向限位禁止卸力", "超出软限位" in str(exc), str(exc))
+check("10b 越限时未发送下使能", "AMotorOn=0" not in F.actions, str(F.actions))
+
+c = fresh()
+r = c.shutdown()
+check("10c 未验证归底参数时拒绝自动归底卸力", not r["ok"]
+      and "验证" in r.get("error", "") and "ABegin" not in F.actions
+      and "AMotorOn=0" not in F.actions, str(r))
+
+# ---------- 11. 关窗口：归位失败要报错 ----------
+S.PARK_VERIFIED = True
+S.PARK_POSITION_TOLERANCE_COUNTS = 300
 c = fresh()
 F.pos = 0
 F.motor = 1
 F.fwd = None          # 读不到正向限位
 r = c.shutdown()
-check("10 读不到限位时报错", r.get("ok") is False and "读不到位置或软限位" in (r.get("error") or ""), str(r))
+check("11 读不到限位时报错", r.get("ok") is False and "位置未知" in (r.get("error") or ""), str(r))
+S.PARK_VERIFIED = False
+S.PARK_POSITION_TOLERANCE_COUNTS = 0
 
 # ---------- 11. 自动停止失败时必须说"未确认" ----------
 c = fresh()
@@ -236,7 +272,30 @@ r = c.shutdown()
 check("12 伺服状态未知时拒绝放行", r.get("ok") is False, str(r))
 check("12b 说明原因", "读不到伺服状态" in (r.get("error") or ""), str(r))
 
-# ---------- 13. 并发连接只允许一个真正进入 ----------
+# ---------- 13. 急停回读验证命令响应、停止状态和伺服状态 ----------
+c = fresh()
+r = c.estop()
+check("13 急停确认停止与失能", r["ok"] and r["motion_after"] == 0
+      and r["motor_after"] == 0, str(r))
+c = fresh()
+F.ignore_disable = True
+r = c.estop()
+check("13b 下使能未生效时急停不报成功", not r["ok"] and not r["disable_confirmed"]
+      and "未全部确认" in r.get("error", ""), str(r))
+
+c = fresh()
+S.PARK_VERIFIED = True
+S.PARK_POSITION_TOLERANCE_COUNTS = 300
+F.ignore_disable = True
+try:
+    c.disable()
+    check("13c 普通下使能回读仍使能时报告失败", False)
+except RuntimeError as exc:
+    check("13c 普通下使能回读仍使能时报告失败", "未确认" in str(exc), str(exc))
+S.PARK_VERIFIED = False
+S.PARK_POSITION_TOLERANCE_COUNTS = 0
+
+# ---------- 14. 并发连接只允许一个真正进入 ----------
 import threading as _th
 
 c = fresh()
@@ -269,21 +328,36 @@ waiting = sum(1 for ok_, msg in outs if ok_ is False and "还在进行" in msg)
 check("13 并发连接只有一个进入建连", len(entered) == 1, "进入次数=%d 结果=%s" % (len(entered), outs))
 check("13b 其余请求被明确挡回", waiting >= 2, str(outs))
 
-# ---------- 14. 模拟输入读数与过期标记 ----------
+# ---------- 15. 模拟输入读数与过期标记 ----------
 c = fresh()
 st = c.status()
-check("14 模拟输入 mV 按 12bit 换算", abs(st["ain_mv"] - 17 * 24000.0 / 4096.0) < 0.01, str(st.get("ain_mv")))
-check("14b 正常读数不标过期", st["ain_stale"] is False, str(st))
-check("14c 带原始 LSB 与时间戳", st["ain_raw"] == 17 and st["ain_ts"] > 0, str(st))
+check("15 模拟输入原始值直接作为 mV", st["ain_mv"] == 17, str(st.get("ain_mv")))
+check("15b 正常读数不标过期", st["ain_stale"] is False, str(st))
+check("15c 带原始 mV 与 UTC 时间戳", st["ain_raw"] == 17 and st["ain_ts"] > 0
+      and st["sample_time_utc"].endswith("+00:00"), str(st))
+check("15d 状态与输入位于同一采样记录", st["pos"] == F.pos and st["sample_seq"] == 1
+      and st["sample_mono_s"] is not None and st["ain_read_offset_ms"] >= 0, str(st))
+
+c._sample_last_mono = time.monotonic() - 0.041
+c._collect_sample_locked()
+st_period = c.status()
+check("15e 周期和漏周期统计", st_period["sample_interval_ms_mean"] >= 40
+      and st_period["sample_missed_periods"] >= 1, str(st_period))
 
 F.ain_fail = True           # 拔掉通信
+old_failures = c._sample_failures
+c._collect_sample_locked()
 st2 = c.status()
 check("15 读失败时保留旧 mV", st2["ain_mv"] == st["ain_mv"], str(st2))
 check("15b 读失败明确标过期", st2["ain_stale"] is True and "通讯断开" in (st2["ain_err"] or ""), str(st2))
+check("15f 失败计数增加", st2["sample_failures"] > old_failures and st2["sample_failed"], str(st2))
 
 F.ain_fail = False
+time.sleep(S.SAMPLE_STALE_AFTER_S + 0.02)
+check("15g 超过时限的缓存样本标记过期", c.status()["ain_stale"] is True)
+c._collect_sample_locked()
 st3 = c.status()
-check("16 恢复后过期标记清除", st3["ain_stale"] is False and st3["ain_raw"] == 17, str(st3))
+check("16 恢复采样后过期标记清除", st3["ain_stale"] is False and st3["ain_raw"] == 17, str(st3))
 
 # ---------- 17. 未连接时关窗口必须放行（关不掉的回归测试） ----------
 S.CTRL = fresh()                 # dispatch 读的是全局 CTRL
@@ -300,6 +374,8 @@ S.CTRL.connected = True
 
 # ---------- 18. 卸力和归位失败必须保持伺服 ----------
 c = fresh()
+S.PARK_VERIFIED = True
+S.PARK_POSITION_TOLERANCE_COUNTS = 300
 F.read_fail = True
 try:
     c.disable()
@@ -322,6 +398,8 @@ th.start()
 r = c.shutdown()
 th.join()
 check("20 急停信号中断归位且不自动卸力", not r["ok"] and "中断" in r.get("error", "") and "AMotorOn=0" not in F.actions, str(r))
+S.PARK_VERIFIED = False
+S.PARK_POSITION_TOLERANCE_COUNTS = 0
 
 c = fresh()
 F.motor = None
@@ -337,7 +415,7 @@ try:
     c.zero()
     check("22 高处禁止调零", False)
 except RuntimeError as exc:
-    check("22 高处禁止调零", "最下方" in str(exc))
+    check("22 未验证停车参数时禁止调零", "停车" in str(exc), str(exc))
 
 c = fresh()
 F.stat = None
@@ -357,6 +435,7 @@ check("24 归位失败保持后端运行", not r["ok"] and not exits, str(r))
 c = fresh()
 old_bulk = S.ab.bulk_read
 S.ab.bulk_read = lambda api, ctl, keys: [None if k == "AConFlt" else fake_read_value(api, ctl, k)["value"] for k in keys]
+c._collect_sample_locked()
 st = c.status()
 S.ab.bulk_read = old_bulk
 check("25 故障读数未知不报无故障", st["fault"] is None and "未知" in st["fault_text"], str(st))

@@ -657,10 +657,12 @@ function renderTravel(s){
   const gapCounts = s.fwd - s.pos;
   const gapMm = gapCounts * 0.05 / 1000;
   setText('travelPct', `距下方 ${gapMm.toFixed(2)} mm`);
-  $('travelPct').classList.toggle('safe', gapCounts >= 0 && gapCounts <= 3000);
-  $('travelPct').title = gapCounts >= 0 && gapCounts <= 3000
-    ? '接近正向软限位；卸力还需要确认运动状态'
-    : `离最下方还有 ${gapCounts} counts（${gapMm.toFixed(2)} mm），此时卸力会掉下去`;
+  $('travelPct').classList.toggle('safe', !!s.park_confirmed);
+  $('travelPct').title = !s.park_verified
+    ? '正向归底停车距离尚未实测验证，正常卸力已锁定'
+    : (s.park_confirmed
+      ? `处于已验证停车容差内（${s.park_tolerance_counts} counts）`
+      : `距正向软限位 ${gapCounts} counts；未满足停车判据，禁止卸力`);
   setText('limits', `${s.rev} … ${s.fwd}`);
   setText('stroke', `${span} counts · ${(span * 0.05 / 1000).toFixed(2)} mm`);
 }

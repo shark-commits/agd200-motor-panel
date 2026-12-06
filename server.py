@@ -156,6 +156,12 @@ SOFT_MARGIN = 500          # 点动时距软限位保留的 counts
 # counts」才算停稳，可以安全卸力；超过就必须先退回去。
 PARK_BAND = 3000           # 150 μm
 PARK_SPEED = 4000          # 归位用的低速，别用高速冲撞
+# 正向停车距离尚未在本机实测确认；默认禁止正常自动归底后卸力。
+# 完成双向停车距离验证后，才可设置为 True 并填写实测容差。
+PARK_VERIFIED = False
+PARK_POSITION_TOLERANCE_COUNTS = 0
+PARK_TARGET_OFFSET_COUNTS = 200  # 仅为待验证的初始目标偏移，不代表安全停车距离
+SAMPLE_STALE_AFTER_S = 0.1
 # 实测停止距离（2026-12-04，反向点动后发 AStop 到停稳）：
 #   4 000 counts/s 滑 1 143，8 000 滑 2 536，16 000 滑 5 051
 # 换算下来滑行时间约 0.30~0.32 s，与速度基本无关。留 1.2 倍余量。
@@ -470,6 +476,9 @@ class Controller:
                 interval_mean = sum(intervals) / len(intervals)
             else:
                 p95 = interval_mean = None
+            ain_age_s = None if self._ain_ts <= 0 else max(0.0, time.time() - self._ain_ts)
+            ain_stale = (bool(self._ain_err) or self._ain_raw is None
+                         or ain_age_s is None or ain_age_s > SAMPLE_STALE_AFTER_S)
             fault = d.get("AConFlt")
             pos = d.get("APos")
             rev, fwd = d.get("ARevPLim"), d.get("AFwdPLim")
@@ -494,10 +503,14 @@ class Controller:
                 "maxvel": d.get("AMaxVel"),
                 "rev": rev,
                 "fwd": fwd,
+                "park_verified": PARK_VERIFIED,
+                "park_tolerance_counts": PARK_POSITION_TOLERANCE_COUNTS,
+                "park_confirmed": self._park_confirmed(None if pos is None or fwd is None else fwd - pos),
                 "ain_raw": self._ain_raw,
                 "ain_mv": d.get("ain_mv"),
                 "ain_ts": self._ain_ts,
-                "ain_stale": bool(self._ain_err) or self._ain_raw is None,
+                "ain_age_ms": None if ain_age_s is None else round(ain_age_s * 1000, 1),
+                "ain_stale": ain_stale,
                 "ain_err": self._ain_err,
                 "sample_seq": d.get("sample_seq"),
                 "sample_time_utc": d.get("sample_time_utc"),
@@ -545,39 +558,61 @@ class Controller:
         读不到返回 None。
         """
         pos = self.n("APos")
+        rev = self.n("ARevPLim")
         fwd = self.n("AFwdPLim")
-        if pos is None or fwd is None:
+        if pos is None or rev is None or fwd is None:
+            return None, pos, fwd
+        if not (rev <= pos <= fwd):
             return None, pos, fwd
         return fwd - pos, pos, fwd
+
+    @staticmethod
+    def _park_confirmed(gap):
+        return bool(PARK_VERIFIED and gap is not None
+                    and 0 <= gap <= PARK_POSITION_TOLERANCE_COUNTS)
+
+    @staticmethod
+    def _require_park_validation():
+        if not PARK_VERIFIED:
+            raise RuntimeError("正向归底停车距离尚未完成实测验证，正常卸力已锁定")
 
     def disable(self):
         """卸力。高处卸力动子会自由下落，所以先检查是不是停在最低处。"""
         with self.lock:
             self._stop_watch()
+            motor = self.n("AMotorOn")
+            if motor is None:
+                raise RuntimeError("读不到伺服状态，不能确认卸力状态")
+            if motor == 0:
+                return {"motor": 0, "pos": self.n("APos"), "already_disabled": True}
             gap, pos, rev = self._park_gap()
             if gap is None:
-                raise RuntimeError("读不到位置或软限位，不能卸力")
+                raise RuntimeError("位置未知或超出软限位，不能卸力")
+            self._require_park_validation()
             if self.n("AMotionStat") != 0:
                 raise RuntimeError("无法确认电机已停止，不能卸力")
-            if gap > PARK_BAND:
+            if not self._park_confirmed(gap):
                 raise RuntimeError(
-                    "位置 %d 离最下方还有 %d counts（%.2f mm），现在卸力动子会被重力"
-                    "带着往下掉。先按住「前进」压到最下面，或用「退到底再关伺服」。"
-                    % (pos, gap, gap * 0.05 / 1000))
+                    "位置 %d 距正向限位 %d counts，不满足已验证停车容差，禁止卸力。"
+                    % (pos, gap))
             self.need("AMotorOn=0")
             time.sleep(0.25)
-            return {"motor": self.n("AMotorOn"), "pos": self.n("APos")}
+            motor_after = self.n("AMotorOn")
+            if motor_after != 0:
+                raise RuntimeError("伺服关闭未确认，AMotorOn=%s" % motor_after)
+            return {"motor": motor_after, "pos": self.n("APos")}
 
     def _move_to_bottom(self):
         """低速压到最下方（不卸力），返回最终位置。"""
+        self._require_park_validation()
         gap, pos, fwd = self._park_gap()
         if gap is None:
-            raise RuntimeError("读不到位置或软限位")
-        if gap <= PARK_BAND:
+            raise RuntimeError("位置未知或超出软限位")
+        if self._park_confirmed(gap):
             return pos
 
         # 归位期间急停请求先设置事件；每次读写仍由同一把锁串行。
-        target = fwd - 200
+        target = fwd - PARK_TARGET_OFFSET_COUNTS
         self._stop_watch()
         self.need("AMotionMode=0")
         self.need("ASpeed=%d" % PARK_SPEED)
@@ -614,19 +649,26 @@ class Controller:
         if failure or self._park_cancel.is_set():
             raise RuntimeError(failure or "归位已被急停中断")
         gap, final, _ = self._park_gap()
-        if gap is None or gap > PARK_BAND:
-            raise RuntimeError("归位后未确认到达底部，禁止卸力")
+        if not self._park_confirmed(gap):
+            raise RuntimeError("归位后位置未落入已验证停车容差，禁止卸力")
         return final
 
     def park_and_disable(self):
         """低速压到最下方，再卸力。"""
         with self.lock:
+            on = self.n("AMotorOn")
+            if on is None:
+                raise RuntimeError("读不到伺服状态，无法确认是否已经卸力")
+            if on == 0:
+                return {"parked": False, "moved": False, "pos": self.n("APos"),
+                        "motor": 0, "note": "伺服已经关闭"}
             gap, pos, fwd = self._park_gap()
             if gap is None:
-                raise RuntimeError("读不到位置或软限位")
+                raise RuntimeError("位置未知或超出软限位")
+            self._require_park_validation()
 
             # 已经停在最下方：不需要再接伺服，直接确认即可
-            if gap <= PARK_BAND:
+            if self._park_confirmed(gap):
                 on = self.n("AMotorOn")
                 if on is None:
                     raise RuntimeError("读不到伺服状态，无法确认是否已经卸力")
@@ -647,8 +689,9 @@ class Controller:
             final = self._move_to_bottom()
             self.need("AMotorOn=0")
             time.sleep(0.25)
-            if self.n("AMotorOn") != 0:
-                raise RuntimeError("归位后无法确认伺服已关闭")
+            motor = self.n("AMotorOn")
+            if motor != 0:
+                raise RuntimeError("归位后无法确认伺服已关闭，AMotorOn=%s" % motor)
             return {"parked": True, "moved": True,
                     "from": pos, "pos": final,
                     "motor": self.n("AMotorOn")}
@@ -809,8 +852,9 @@ class Controller:
                 # 换模式必须先卸力；高处卸力会掉下来，所以先退回最低点
                 gap, _, _ = self._park_gap()
                 if gap is None:
-                    raise RuntimeError("读不到位置或软限位，不能切换模式")
-                if gap > PARK_BAND:
+                    raise RuntimeError("位置未知或超出软限位，不能切换模式")
+                self._require_park_validation()
+                if not self._park_confirmed(gap):
                     self._park_cancel.clear()
                     self._move_to_bottom()
                 if self.n("AMotionStat") != 0:
@@ -868,8 +912,8 @@ class Controller:
             rev, fwd = self.n("ARevPLim"), self.n("AFwdPLim")
             if pos is None or rev is None or fwd is None:
                 raise RuntimeError("读不到位置或软限位")
-            if fwd - pos < 0 or fwd - pos > PARK_BAND:
-                raise RuntimeError("只能在最下方附近调零")
+            if not self._park_confirmed(fwd - pos):
+                raise RuntimeError("停车距离尚未验证或当前位置不满足停车判据，禁止调零")
             if not (rev <= pos <= fwd):
                 raise RuntimeError("当前位置 %d 已在软限位 %d ~ %d 之外，"
                                    "先退回到范围内再调零" % (pos, rev, fwd))
@@ -903,11 +947,20 @@ class Controller:
             ok1, r1 = self.act("AStop")
             ok2, r2 = self.act("AMotorOn=0")
             gap, pos, _ = self._park_gap()
-            out = {"stop": r1, "disable": r2, "ok": ok1 and ok2,
+            time.sleep(0.12)
+            motion_after = self.n("AMotionStat")
+            motor_after = self.n("AMotorOn")
+            out = {"stop": r1, "disable": r2,
+                   "stop_confirmed": ok1 and motion_after == 0,
+                   "disable_confirmed": ok2 and motor_after == 0,
+                   "ok": ok1 and ok2 and motion_after == 0 and motor_after == 0,
+                   "motion_after": motion_after, "motor_after": motor_after,
                    "pos": pos, "fault": self.n("AConFlt")}
-            if gap is not None and gap > PARK_BAND:
+            if gap is None or gap > PARK_BAND:
                 out["warning"] = ("位置 %s 不在最低点，断力后动子可能因重力下落"
                                   % pos)
+            if not out["ok"]:
+                out["error"] = "急停后的停止/失能状态未全部确认，请立即检查设备"
             return out
 
     def shutdown(self):
@@ -932,9 +985,14 @@ class Controller:
                     return out
                 if on == 1:
                     if gap is None:
-                        out["error"] = "读不到位置或软限位，无法判断是否在最低处"
+                        out["error"] = "位置未知或超出软限位，无法判断停车位置"
                         return out
-                    if gap > PARK_BAND:
+                    try:
+                        self._require_park_validation()
+                    except RuntimeError as exc:
+                        out["error"] = str(exc)
+                        return out
+                    if not self._park_confirmed(gap):
                         out["moved_to_bottom"] = True
                         self._park_cancel.clear()
                         self._move_to_bottom()
@@ -946,7 +1004,10 @@ class Controller:
                         raise RuntimeError("无法确认电机已停止，不能卸力")
                     self.need("AMotorOn=0")
                     time.sleep(0.3)
-                    out["disabled"] = self.n("AMotorOn") == 0
+                    motor_after = self.n("AMotorOn")
+                    out["disabled"] = motor_after == 0
+                    if not out["disabled"]:
+                        raise RuntimeError("卸力未确认，AMotorOn=%s" % motor_after)
                 else:
                     out["parked"] = True
                     out["disabled"] = True
