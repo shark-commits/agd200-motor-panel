@@ -131,40 +131,38 @@ internal static class Program
 
             if (ok)
             {
-                _allowClose = true;
-                // 后端已经自己走完 Disconnect + Shutdown。这里只等，不强杀：
-                // 强杀等于硬断连，控制器会话槽位会被占约 150 秒。
+                // 后端应先完成 CTRL.close()，再退出进程。未确认进程/端口关闭时
+                // 不结束窗口，也不强杀后端，避免把控制器会话留在未知状态。
                 if (!WaitBackendExit(TimeSpan.FromSeconds(10)))
                 {
+                    _shuttingDown = false;
+                    form.Enabled = true;
+                    form.Text = Title;
                     MessageBox.Show(
-                        "归位已完成，但后端进程 10 秒内没有退出。\n\n" +
-                        "窗口照常关闭；如果之后发现连不上控制器，" +
-                        "在任务管理器里结束 AGD200Backend.exe 再重开面板。",
-                        Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        "控制器退出流程已返回成功，但 10 秒内未能确认后端进程关闭。\n\n" +
+                        "程序将保持打开。请检查后端状态后再重试；不要通过任务管理器强制结束后端。",
+                        Title, MessageBoxButtons.OK, MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button1);
+                    return;
                 }
+
+                _allowClose = true;
                 form.Close();
             }
             else
             {
-                // 归位失败不能把窗口卡死。给「仍然退出」兜底：
-                // 不强杀后端就不会卸力，伺服保持原状态，动子不会因为关窗口掉下去；
-                // 代价是后端若被强杀，控制器会话槽位可能占约 150 秒。
+                // 停车/卸力没有得到安全确认时，普通关闭只能留在程序中。
+                // 软件急停是独立操作，可能导致动子下落，不能作为退出快捷方式。
                 _shuttingDown = false;
                 form.Enabled = true;
                 form.Text = Title;
-                var choice = MessageBox.Show(
-                    msg + "\n\n" +
-                    "点「是」仍然退出（伺服状态不变，不会因此卸力；\n" +
-                    "但下次开面板可能要等会话释放，或给控制器断电）。\n" +
-                    "点「否」留在窗口，先手动处理。",
-                    Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2);
-                if (choice == DialogResult.Yes)
-                {
-                    _allowClose = true;
-                    StopBackend();
-                    form.Close();
-                }
+                MessageBox.Show(
+                    "无法安全自动归底\n\n" + msg + "\n\n" +
+                    "当前伺服可能仍处于使能状态。为避免动子意外下落，程序将保持打开；" +
+                    "请留在程序中人工处理。\n\n" +
+                    "软件急停会立即停止并断力，动子可能下落；它不能替代硬件急停和机械防护。",
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button1);
             }
         };
         return form;
@@ -311,29 +309,25 @@ internal static class Program
     /// <summary>等自己拉起的后端自然退出，返回是否在超时前退干净。</summary>
     private static bool WaitBackendExit(TimeSpan timeout)
     {
-        if (_backend is null) return true;
-        try
+        if (_backend is not null)
         {
-            return _backend.WaitForExit((int)timeout.TotalMilliseconds);
+            try
+            {
+                return _backend.WaitForExit((int)timeout.TotalMilliseconds);
+            }
+            catch
+            {
+                return true;   // 已经退出或无权访问
+            }
         }
-        catch
-        {
-            return true;   // 已经退出或无权访问
-        }
-    }
 
-    private static void StopBackend()
-    {
-        // 只结束本窗口拉起的那个。端口本来就有人监听时（复用了别的后端），
-        // _backend 为 null，不碰它。
-        if (_backend is null) return;
-        try
+        // 端口由既有后台进程提供时也要等它自行完成会话释放并退出。
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
         {
-            if (!_backend.HasExited) _backend.Kill(entireProcessTree: true);
+            if (!PortOpen()) return true;
+            Thread.Sleep(100);
         }
-        catch
-        {
-            // 已经被别的方式结束了
-        }
+        return !PortOpen();
     }
 }

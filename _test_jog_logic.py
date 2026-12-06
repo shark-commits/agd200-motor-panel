@@ -6,6 +6,20 @@
 
 import sys
 import time
+import types
+import os
+
+# 离线回归测试只验证控制逻辑，不加载 pythonnet、.NET CLR 或厂商 SDK。
+os.environ["AGD200_OFFLINE_TEST"] = "1"
+fake_bridge = types.ModuleType("agito_bridge")
+fake_bridge.DEFAULT_IP = "127.0.0.1"
+fake_bridge.CONFLT_TEXT = {0: "无故障"}
+fake_bridge.session = lambda *_args, **_kwargs: None
+fake_bridge.connection_hint = lambda: "离线测试桥接"
+fake_bridge.read_value = lambda *_args, **_kwargs: {"value": None, "raw": "offline"}
+fake_bridge.action = lambda *_args, **_kwargs: (False, "离线测试未配置命令")
+fake_bridge.bulk_read = lambda *_args, **_kwargs: []
+sys.modules["agito_bridge"] = fake_bridge
 
 import server as S
 
@@ -370,6 +384,47 @@ check("17b 明确说明跳过归位", r.get("skipped") is True and "无需归位
 r2 = h.dispatch("/api/enable", {})       # 仍未连接
 check("17c 其它接口照常拒绝", r2.get("ok") is False and "未连接" in (r2.get("error") or ""), str(r2))
 S.CTRL.connected = True
+
+c = fresh()
+c.connected = False
+c._connecting = True
+S.CTRL = c
+exit_requests = []
+h._spawn_backend_exit = lambda: exit_requests.append(True)
+r = h.dispatch("/api/shutdown", {})
+check("17c1 建连未完成时不跳过后端会话", not r.get("ok")
+      and "建连" in r.get("error", "") and not exit_requests, str(r))
+
+# ---------- 17d 未验证停车时退出被拒绝，保持后端和伺服状态 ----------
+c = fresh()
+S.CTRL = c
+S.PARK_VERIFIED = False
+S.PARK_POSITION_TOLERANCE_COUNTS = 0
+F.pos = 0
+F.fwd = 10000
+exit_requests = []
+h._spawn_backend_exit = lambda: exit_requests.append(True)
+r = h.dispatch("/api/shutdown", {})
+check("17d 未验证停车时正常退出被拒绝", not r.get("ok")
+      and "验证" in r.get("error", ""), str(r))
+check("17e 退出被拒后不卸力且不结束后端", F.motor == 1
+      and "AMotorOn=0" not in F.actions and not exit_requests,
+      "motor=%s actions=%s exits=%s" % (F.motor, F.actions, exit_requests))
+
+# ---------- 17f 后端退出流程先关闭会话，再退出进程 ----------
+closed = []
+S.CTRL = types.SimpleNamespace(close=lambda: closed.append("session_closed"))
+exit_codes = []
+old_exit, old_sleep = S.os._exit, S.time.sleep
+S.os._exit = lambda code: exit_codes.append(code)
+S.time.sleep = lambda _seconds: None
+try:
+    worker = S.Handler._spawn_backend_exit()
+    worker.join()
+finally:
+    S.os._exit, S.time.sleep = old_exit, old_sleep
+check("17f 后端先断开控制器会话再退出", closed == ["session_closed"]
+      and exit_codes == [0], "closed=%s exit=%s" % (closed, exit_codes))
 
 
 # ---------- 18. 卸力和归位失败必须保持伺服 ----------

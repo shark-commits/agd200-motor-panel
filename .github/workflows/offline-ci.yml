@@ -1,0 +1,40 @@
+name: Offline safety checks
+
+on:
+  push:
+    branches:
+      - codex/safety-and-sampling
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-regression:
+    name: Offline regression and WinForms build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run offline controller and acquisition tests
+        run: python -X utf8 _test_jog_logic.py
+        env:
+          AGD200_OFFLINE_TEST: "1"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build WinForms host
+        run: dotnet build host/MotorPanelHost.csproj --configuration Release --nologo

@@ -121,10 +121,14 @@ def _locate():
 
 _HERE, _ROOT = _locate()
 
+# 离线控制逻辑测试不会加载 .NET / 厂商 SDK，也不应改写测试进程临时目录。
+_OFFLINE_TEST = os.environ.get("AGD200_OFFLINE_TEST") == "1"
+
 # 临时目录必须在 import agito_bridge（进而 pythonnet）之前定下来
-_TMPDIR = _pick_tmpdir(_ROOT)
-_patch_tempdir_cleanup()
-if getattr(sys, "frozen", False) and _TMPDIR:
+_TMPDIR = None if _OFFLINE_TEST else _pick_tmpdir(_ROOT)
+if not _OFFLINE_TEST:
+    _patch_tempdir_cleanup()
+if not _OFFLINE_TEST and getattr(sys, "frozen", False) and _TMPDIR:
     try:
         os.chdir(_TMPDIR)   # 让 PLY 的语法表能落盘，避免每次重算
     except Exception:
@@ -1115,15 +1119,21 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 os._exit(0)
 
-        threading.Thread(target=_bye, daemon=True).start()
+        worker = threading.Thread(target=_bye, name="agd200-backend-exit", daemon=True)
+        worker.start()
+        return worker
 
     def dispatch(self, p, body):
         if p == "/api/connect":
             ok, msg = CTRL.connect(force=bool(body.get("force")))
             return {"ok": ok, "message": msg}
         if p == "/api/shutdown":
-            # 关窗口必须永远能关掉。未连接时没有会话要释放、也没有伺服在出力，
-            # 不需要归位（归位也做不到），直接放行并让后端体面退出。
+            # 建连线程尚未返回时，不能把“尚未 connected”误当成“没有会话”，
+            # 否则后端退出可能与建连竞态，造成控制器会话未释放。
+            if CTRL._connecting:
+                return {"ok": False,
+                        "error": "控制器仍在建连，暂不能安全退出；请等待连接状态确定后重试"}
+            # 确认没有控制器会话时无需归位，可释放后端并退出。
             if not CTRL.connected:
                 out = {"ok": True, "skipped": True,
                        "note": "未连接控制器，无需归位"}
