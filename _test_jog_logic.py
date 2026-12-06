@@ -474,12 +474,37 @@ try:
           and exit_codes == [0], "closed=%s exit=%s" % (closed, exit_codes))
 
     exit_codes.clear()
-    S.CTRL = types.SimpleNamespace(close=lambda: {"ok": False, "error": "模拟断连失败"})
+    c = fresh()
+    c.ctx = FakeSession()
+    fake_bridge._close_result = {"ok": False, "error": "模拟断连失败"}
+    S.CTRL = c
     worker = S.Handler._spawn_backend_exit()
     worker.join()
-    check("17i 会话释放失败时后端保持运行", exit_codes == [], "exit=%s" % exit_codes)
+    check("17i 会话释放失败时后端保持运行",
+          exit_codes == [] and c.connected is True and c.ctx is not None,
+          "exit=%s connected=%s" % (exit_codes, c.connected))
+    fake_bridge._close_result = {"ok": True}
 finally:
     S.os._exit, S.time.sleep = old_exit, old_sleep
+
+class FakeInterruptServer:
+    def __init__(self):
+        self.calls = 0
+
+    def serve_forever(self):
+        self.calls += 1
+        if self.calls == 1:
+            raise KeyboardInterrupt()
+
+close_results = iter([{"ok": False, "error": "模拟断连失败"}, {"ok": True}])
+close_attempts = []
+S.CTRL = types.SimpleNamespace(
+    close=lambda: (close_attempts.append(True), next(close_results))[1])
+fake_srv = FakeInterruptServer()
+r = S._serve_forever_safe(fake_srv)
+check("17j 控制台退出断连失败时后端继续监听并重试",
+      r is True and fake_srv.calls == 2 and len(close_attempts) == 2,
+      "serve=%d closes=%d" % (fake_srv.calls, len(close_attempts)))
 
 
 # ---------- 18. 卸力和归位失败必须保持伺服 ----------

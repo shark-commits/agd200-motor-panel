@@ -1052,6 +1052,24 @@ class Controller:
 CTRL = None
 
 
+def _serve_forever_safe(srv):
+    """A console shutdown only exits after controller-session release is confirmed."""
+    while True:
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            out("收到控制台退出请求")
+        try:
+            result = CTRL.close()
+        except Exception as exc:
+            result = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+        if isinstance(result, dict) and result.get("ok"):
+            out("控制器会话已确认释放，后端退出")
+            return True
+        detail = result.get("error", "关闭函数未确认成功") if isinstance(result, dict) else repr(result)
+        out("控制器会话未确认释放，后端继续运行并保持监听：%s" % detail)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AGD200Panel/1.0"
     # 默认 HTTP/1.0 每次请求都新建 TCP 连接，浏览器 400 ms 轮询会明显发卡。
@@ -1239,11 +1257,9 @@ def main():
         threading.Thread(target=lambda: (time.sleep(0.8), webbrowser.open(url)),
                          daemon=True).start()
     try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        out("退出")
+        _serve_forever_safe(srv)
     finally:
-        CTRL.close()
+        srv.server_close()
 
 
 if __name__ == "__main__":
