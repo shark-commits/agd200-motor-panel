@@ -1,0 +1,40 @@
+# ===== 构建产物（可随时重新生成，不提交） =====
+dist/
+build/
+host/bin/
+host/obj/
+*.pyc
+__pycache__/
+
+# ===== 运行时缓存（本机生成，不提交） =====
+_runtime_tmp/
+yacctab.py
+
+# ===== 人肉备份（Git 自己就是版本管理，这些交给 Git） =====
+_备份_*/
+备份_*/
+_备份_*
+备份_*
+_归档_*/
+_预览_*/
+*.bak
+
+# ===== 一次性诊断 / 校准脚本（用完即弃） =====
+_diag_clr.*
+_diag_clr.spec
+_make_bat.py
+_wintest.py
+_verify_neg.py
+_set_limit.py
+winforms.runtimeconfig.json
+
+# ===== 编辑器 / 系统 =====
+.vscode/
+.idea/
+*.user
+Thumbs.db
+desktop.ini
+
+# ===== 说明 =====
+# 保留：server.py / index.html / host/Program.cs / *.spec /
+#        _test_jog_logic.py / app.py / start_panel.bat / 打开面板.bat

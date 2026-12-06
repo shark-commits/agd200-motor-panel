@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGD200 控制面板</title>
+
+<style>
+/* ── 令牌 ─────────────────────────────────────────────── */
+:root{
+  --bg:#0a0a09;
+  --panel:#161614;
+  --panel-hi:#1c1c19;
+  --line:#33312a;
+  --line-soft:#232219;
+  --text:#f4f1e9;
+  --muted:#948e81;
+  --accent:#ffb020;
+  --accent-soft:rgba(255,176,32,.12);
+  --danger:#ff4d3d;
+  --ok:#43c17a;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,"Courier New",monospace;
+  --sans:"Archivo","Segoe UI","Microsoft YaHei",sans-serif;
+  --ease:cubic-bezier(.16,1,.3,1);
+  --dur:180ms;
+}
+
+/* ── 基础 ─────────────────────────────────────────────── */
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--text);
+  font-family:var(--sans); font-size:14px;
+  -webkit-user-select:none; user-select:none;
+  display:grid; grid-template-rows:auto 1fr auto;
+  min-height:100dvh; overflow:hidden;
+}
+/* 背景：极淡的工程网格，只在暗底上留一层质感 */
+body::before{
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image:
+    linear-gradient(to right, rgba(255,255,255,.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255,255,255,.022) 1px, transparent 1px);
+  background-size:44px 44px;
+}
+/* 顶部一条琥珀色微光，作为唯一的品牌色线索 */
+body::after{
+  content:""; position:fixed; top:0; left:0; right:0; height:2px; z-index:30;
+  background:linear-gradient(90deg,
+    transparent 0%, rgba(255,176,32,.55) 18%, var(--accent) 42%,
+    rgba(255,176,32,.35) 62%, transparent 100%);
+  opacity:.85;
+}
+.mono{font-family:var(--mono); font-variant-numeric:tabular-nums}
+
+/* ── 顶栏 ─────────────────────────────────────────────── */
+.topbar{
+  position:relative; z-index:10;
+  display:flex; align-items:center; gap:18px;
+  padding:14px 26px 12px; border-bottom:1px solid var(--line-soft);
+  background:linear-gradient(180deg, rgba(19,19,18,.96), rgba(11,11,10,.82));
+}
+.brand{display:flex; align-items:baseline; gap:12px}
+.brand-mark{
+  font-weight:700; font-size:17px; letter-spacing:.16em;
+  font-family:var(--mono);
+}
+.brand-sub{font-size:11px; color:var(--muted); letter-spacing:.05em}
+.top-meta{
+  margin-left:28px; padding-left:28px; border-left:1px solid var(--line-soft);
+  font-family:var(--mono); font-size:10.5px; color:#847e72; letter-spacing:.05em;
+}
+.top-status{display:flex; align-items:center; gap:14px; margin-left:auto}
+.led{
+  width:7px; height:7px; border-radius:50%;
+  background:var(--danger); box-shadow:0 0 7px rgba(255,77,61,.85);
+  transition:background var(--dur), box-shadow var(--dur);
+}
+.led.on{background:var(--ok); box-shadow:0 0 8px rgba(67,193,122,.9)}
+.conn{font-size:12px; color:var(--muted); letter-spacing:.04em}
+.fault{
+  font-family:var(--mono); font-size:11.5px; letter-spacing:.04em;
+  padding:5px 11px; border:1px solid var(--line); border-radius:3px;
+  color:var(--ok); background:rgba(67,193,122,.07);
+  transition:color var(--dur), border-color var(--dur), background var(--dur);
+}
+.fault.bad{color:var(--danger); border-color:rgba(255,77,61,.45); background:rgba(255,77,61,.09)}
+
+/* ── 按钮基座 ─────────────────────────────────────────── */
+.btn{
+  font:inherit; color:var(--text); cursor:pointer;
+  background:var(--panel-hi); border:1px solid var(--line); border-radius:4px;
+  padding:0 16px; height:44px; min-width:44px;
+  letter-spacing:.02em;
+  transition:background var(--dur), border-color var(--dur),
+             transform 120ms var(--ease), color var(--dur);
+  -webkit-tap-highlight-color:transparent; touch-action:manipulation;
+}
+.btn:hover:not(:disabled){background:#22221f; border-color:#3b3931}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+.btn:disabled{opacity:.32; cursor:not-allowed}
+.btn-ghost{background:transparent; height:34px; font-size:12px; padding:0 13px; color:var(--muted)}
+.btn-ghost:hover:not(:disabled){color:var(--text); background:var(--panel-hi)}
+.btn-accent{
+  color:#1a1205; background:var(--accent); border-color:var(--accent);
+  font-weight:600;
+}
+.btn-accent:hover:not(:disabled){background:#ffc04a; border-color:#ffc04a}
+.btn-danger{color:#ffb4ad; border-color:rgba(255,77,61,.42); background:rgba(255,77,61,.1)}
+.btn-danger:hover:not(:disabled){background:rgba(255,77,61,.18); border-color:rgba(255,77,61,.7)}
+.btn-ok{color:#8fddb0; border-color:rgba(67,193,122,.4); background:rgba(67,193,122,.09)}
+.btn-ok:hover:not(:disabled){background:rgba(67,193,122,.16); border-color:rgba(67,193,122,.65)}
+.btn-ok.on{
+  color:#0b1a10; background:var(--ok); border-color:var(--ok);
+  box-shadow:0 0 14px rgba(67,193,122,.28);
+}
+
+/* ── 主区 ─────────────────────────────────────────────── */
+main{
+  position:relative; z-index:5;
+  display:grid; grid-template-columns:366px minmax(0,1fr);
+  gap:14px; padding:14px 26px; min-height:0; min-width:0;
+}
+
+.panel{
+  position:relative;
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-radius:5px;
+  display:flex; flex-direction:column;
+  padding:18px 20px 20px;
+  min-height:0; min-width:0;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.028), 0 8px 28px rgba(0,0,0,.35);
+}
+/* 四角括号：工业仪器的取景标记 */
+.panel::before,.panel::after{
+  content:""; position:absolute; width:10px; height:10px; pointer-events:none;
+  border-color:rgba(255,255,255,.16);
+}
+.panel::before{top:-1px; left:-1px; border-top:1px solid; border-left:1px solid}
+.panel::after{bottom:-1px; right:-1px; border-bottom:1px solid; border-right:1px solid}
+
+.k{
+  font-size:10px; letter-spacing:.16em; text-transform:uppercase;
+  color:var(--muted); font-family:var(--mono);
+}
+
+/* ── 左：仪表 ─────────────────────────────────────────── */
+.gauge-head{display:flex; align-items:baseline}
+.gauge-head .travel-pct{margin-left:auto}
+.readout-row{display:flex; gap:20px; margin-top:14px; flex:1; min-height:132px}
+.readout{flex:1; min-width:0; display:flex; flex-direction:column; justify-content:center}
+.pos{
+  font-family:var(--mono); font-variant-numeric:tabular-nums;
+  font-size:56px; font-weight:700; line-height:1;
+  letter-spacing:-.035em; color:var(--text);
+  transition:color var(--dur);
+}
+.pos.warn{color:var(--accent)}
+.unit{
+  font-family:var(--mono); font-size:11.5px; color:var(--muted);
+  margin-top:8px; letter-spacing:.03em; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis;
+}
+
+/* 行程标尺：整个可用行程的绝对位置，别处没有的东西 */
+.travel{width:84px; display:flex; flex-direction:column; align-items:center; gap:6px; flex:none}
+.travel-track{
+  position:relative; width:20px; flex:1; min-height:0;
+  background:linear-gradient(180deg,#0b0b0a,#151513);
+  border:1px solid var(--line); border-radius:2px;
+  overflow:hidden;
+}
+/* 刻度：20 等分，长短交替 */
+.travel-track::before{
+  content:""; position:absolute; inset:0; z-index:2; pointer-events:none;
+  background-image:repeating-linear-gradient(
+    to top, rgba(255,255,255,.22) 0 1px, transparent 1px 5%);
+}
+/* 两端限位标记 */
+.travel-track::after{
+  content:""; position:absolute; inset:0; z-index:3; pointer-events:none;
+  border-top:2px solid rgba(255,255,255,.28);
+  border-bottom:2px solid rgba(255,255,255,.28);
+}
+.travel-fill{
+  position:absolute; left:0; right:0; bottom:0;
+  height:calc(var(--fill, 0) * 100%);
+  background:linear-gradient(180deg, rgba(255,176,32,.30), rgba(255,176,32,.06));
+  transition:height 120ms linear;
+}
+.travel-cursor{
+  position:absolute; left:-4px; right:-4px;
+  bottom:calc(var(--fill, 0) * 100%);
+  height:3px; background:var(--accent);
+  box-shadow:0 0 10px rgba(255,176,32,.95);
+  transition:bottom 120ms linear;
+}
+.travel.over .travel-cursor{background:var(--danger); box-shadow:0 0 10px rgba(255,77,61,.95)}
+.travel.over .travel-fill{background:linear-gradient(180deg, rgba(255,77,61,.3), rgba(255,77,61,.06))}
+/* 默认琥珀：离底部远，此时卸力会掉；贴底转绿：可以安全卸力 */
+.travel-pct{
+  font-family:var(--mono); font-size:10.5px; color:#d8a04a; letter-spacing:.02em;
+}
+.travel-pct.safe{color:#43d17d}
+.travel-cap{
+  font-size:10px; color:#948e81; font-family:var(--mono); letter-spacing:.01em;
+}
+
+.metrics{
+  display:grid; grid-template-columns:1fr 1fr; gap:1px;
+  background:var(--line-soft); border:1px solid var(--line-soft);
+  border-radius:4px; margin-top:18px; overflow:hidden;
+}
+.metric{background:var(--panel); padding:11px 13px}
+.metric .k{margin-bottom:5px}
+.metric .v{
+  font-family:var(--mono); font-variant-numeric:tabular-nums;
+  font-size:19px; font-weight:500; letter-spacing:-.01em;
+}
+/* 模拟输入单独一条，不塞进指标区（塞进去会把第三行挤掉） */
+.ain-strip{
+  display:flex; align-items:center; gap:9px; height:38px;
+  margin-top:8px; padding:0 12px;
+  background:var(--panel); border:1px solid var(--line-soft); border-radius:4px;
+  font-family:var(--mono); font-variant-numeric:tabular-nums;
+}
+.ain-strip .k{font-size:11px; color:var(--muted); white-space:nowrap}
+.ain-strip .v{font-size:17px; font-weight:500}
+.ain-strip .u{font-size:11px; color:var(--muted); margin-left:-6px}
+.ain-strip .sub{font-size:10px; color:var(--muted); margin-left:auto; white-space:nowrap}
+.ain-strip .time{font-size:10px; color:var(--muted); white-space:nowrap}
+.ain-strip.stale{border-color:rgba(255,77,61,.4)}
+.ain-strip.stale .v,.ain-strip.stale .sub,.ain-strip.stale .time{color:var(--danger)}
+
+.divider{height:1px; background:var(--line-soft); margin:16px 0}
+
+.servo-row{display:grid; grid-template-columns:1fr 1fr; gap:8px}
+.aux-row{display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-top:8px}
+#zero, #park{width:100%; margin-top:8px; font-size:12.5px; color:var(--muted)}
+#zero:hover:not(:disabled), #park:hover:not(:disabled){color:var(--text)}
+#park{border-color:rgba(255,176,32,.35); color:#d8c9a6}
+
+/* ── 右：操作 ─────────────────────────────────────────── */
+.op-panel{gap:16px}
+.op-block + .op-block{margin-top:0}
+.op-head{display:flex; align-items:baseline; gap:10px; margin-bottom:10px}
+.op-head .note{
+  margin-left:auto; font-size:10.5px; color:var(--muted);
+  font-family:var(--mono); letter-spacing:.02em;
+}
+
+/* 点动：两个大方块，按下有明确的物理反馈 */
+.jog{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+.jog button{
+  height:176px; display:flex; flex-direction:column; align-items:center;
+  justify-content:center; gap:7px; padding:0;
+  border-radius:5px; border:1px solid var(--line);
+  background:linear-gradient(180deg,#1a1a17,#141413);
+  color:var(--text); cursor:pointer;
+  font-family:var(--sans); font-size:17px; font-weight:600;
+  letter-spacing:.04em;
+  transition:background var(--dur), border-color var(--dur),
+             transform 110ms var(--ease), box-shadow var(--dur);
+  -webkit-tap-highlight-color:transparent; touch-action:manipulation;
+}
+.jog button .sub{
+  font-family:var(--mono); font-size:10px; font-weight:400;
+  letter-spacing:.04em; color:var(--muted);
+}
+.jog button .glyph{
+  font-family:var(--mono); font-size:20px; line-height:1; color:var(--muted);
+  transition:color var(--dur), transform 110ms var(--ease);
+}
+.jog button:hover:not(:disabled){border-color:#3d3a31; background:linear-gradient(180deg,#212120,#171716)}
+.jog button:hover:not(:disabled) .glyph{color:var(--accent)}
+.jog button:active:not(:disabled),
+.jog button.active{
+  transform:scale(.985);
+  border-color:var(--accent);
+  background:linear-gradient(180deg, rgba(255,176,32,.17), rgba(255,176,32,.05));
+  box-shadow:inset 0 0 22px rgba(255,176,32,.10);
+}
+.jog button.active .glyph{color:var(--accent); transform:translateY(-2px)}
+.jog button.active.down .glyph{transform:translateY(2px)}
+.jog button:disabled{opacity:.32; cursor:not-allowed}
+.jog button:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+
+/* 速度 */
+.speed-row{display:flex; align-items:center; gap:14px}
+input[type=range]{
+  -webkit-appearance:none; appearance:none; flex:1; min-width:0; height:22px;
+  background:transparent; cursor:pointer;
+}
+input[type=range]::-webkit-slider-runnable-track{
+  height:3px; background:var(--line); border-radius:2px;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none; width:14px; height:14px; margin-top:-5.5px;
+  background:var(--accent); border-radius:2px; border:none;
+  box-shadow:0 0 8px rgba(255,176,32,.5);
+}
+input[type=range]:focus-visible{outline:2px solid var(--accent); outline-offset:4px}
+.speed-val{
+  font-family:var(--mono); font-variant-numeric:tabular-nums;
+  font-size:12.5px; color:var(--text); min-width:196px; text-align:right;
+  letter-spacing:.01em;
+}
+.speed-val small{color:var(--muted)}
+
+/* 定位 */
+.goto-row{display:flex; gap:8px}
+input[type=number]{
+  flex:1; min-width:0; font-family:var(--mono); font-size:14px; color:var(--text);
+  background:#0e0e0d; border:1px solid var(--line); border-radius:4px;
+  padding:0 13px; height:44px; letter-spacing:.02em;
+  transition:border-color var(--dur), background var(--dur);
+}
+input[type=number]::placeholder{color:#5f5b52}
+input[type=number]:focus{outline:none; border-color:var(--accent); background:#111110}
+#goto{width:92px; font-weight:600}
+
+/* 模式 */
+.modes{display:grid; grid-template-columns:repeat(3,1fr); gap:7px}
+.modes .btn{height:40px; font-size:12.5px; padding:0 6px}
+.modes .btn.on{
+  color:var(--text); border-color:var(--accent);
+  background:var(--accent-soft);
+  box-shadow:inset 0 0 16px rgba(255,176,32,.08);
+}
+.hint{
+  font-size:11px; line-height:1.65; color:#878176; margin-top:10px;
+  padding-left:11px; border-left:2px solid var(--line);
+}
+
+/* 底部读数：软限位与行程，顶到面板底边和左栏对齐 */
+.op-foot{
+  margin-top:auto; padding-top:18px; border-top:1px solid var(--line-soft);
+  display:flex; gap:30px;
+}
+.op-foot .cell{display:flex; flex-direction:column; gap:5px}
+.op-foot .mono{font-size:13px; color:#b5aea1; letter-spacing:.02em}
+.op-foot .cell:last-child{margin-left:auto; text-align:right}
+
+/* ── 日志 ─────────────────────────────────────────────── */
+.logbar{
+  position:relative; z-index:5;
+  padding:0 26px 16px;
+}
+.logbar .head{
+  display:flex; align-items:center; gap:10px; margin-bottom:7px;
+}
+.logbar .head .k{margin:0}
+.logbar .head .tail{
+  margin-left:auto; font-family:var(--mono); font-size:10px; color:#5f5b52;
+}
+#log{
+  margin:0; height:80px; overflow:auto;
+  background:#0d0d0c; border:1px solid var(--line-soft); border-radius:4px;
+  padding:9px 13px;
+  font-family:var(--mono); font-size:11.5px; line-height:1.72;
+  color:#8d887d; user-select:text;
+  scrollbar-width:thin; scrollbar-color:#2e2c27 transparent;
+}
+#log::-webkit-scrollbar{width:7px}
+#log::-webkit-scrollbar-thumb{background:#2e2c27; border-radius:4px}
+#log .err{color:#ff8f84}
+#log .ok{color:#79cf9b}
+
+/* ── 入场：一次编排好的序列 ───────────────────────────── */
+@keyframes rise{
+  from{opacity:0; transform:translateY(10px)}
+  to{opacity:1; transform:none}
+}
+.topbar,.panel,.logbar{animation:rise 420ms var(--ease) both}
+.panel:nth-of-type(1){animation-delay:60ms}
+.panel:nth-of-type(2){animation-delay:120ms}
+.logbar{animation-delay:180ms}
+
+@media (prefers-reduced-motion: reduce){
+  *{animation:none !important; transition:none !important}
+}
+
+/* ── 窄屏：操作区先于仪表（拇指够得着） ───────────────── */
+@media (max-width:900px){
+  body{overflow-x:hidden; overflow-y:auto; height:auto; grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto auto auto}
+  .topbar{flex-wrap:wrap; gap:10px 14px; padding:12px 16px}
+  .brand-sub,.top-meta{display:none}
+  .top-status{margin-left:auto; gap:10px}
+  .fault{font-size:10.5px; padding:4px 8px}
+  main{grid-template-columns:minmax(0,1fr); padding:12px 16px; gap:12px}
+  .op-panel{order:-1}
+  .panel{padding:16px 16px 18px}
+  .pos{font-size:48px}
+  .jog button{height:150px}
+  .speed-row{flex-direction:column; align-items:stretch; gap:9px}
+  .speed-val{min-width:0; text-align:left}
+  .modes .btn{font-size:11px; padding:0 4px}
+  .op-foot{gap:16px; flex-wrap:wrap}
+  .logbar{padding:0 16px 16px}
+  #log{height:120px}
+}
+
+/* 操作台：状态优先，保持不同窗口尺寸下所有操作可见 */
+:root{--bg:#101316;--panel:#1a1f23;--panel-hi:#252c30;--line:#384248;--line-soft:#30393e;--text:#f1f5f2;--muted:#abb8b7;--accent:#ffc05a;--danger:#ff655d;--ok:#66d99b;--sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+body{overflow-y:auto;height:auto;min-height:100dvh;background:radial-gradient(ellipse at 75% 0%,#1b2428 0%,#101316 52%)}
+body::before{opacity:.35} body::after{height:3px;background:linear-gradient(90deg,#ffc05a 0 140px,#53615e 140px,transparent 75%)}
+.topbar{padding:14px 24px;background:#141a1deF;border-color:#303a3d}
+.brand-mark{letter-spacing:.09em;color:#fff;font-size:18px}.brand-sub{font-size:12px;color:#bdc8c5}.top-meta{color:#8f9b98}
+.top-status{gap:10px}.conn{color:#d7e1dd;font-size:13px}.led{width:9px;height:9px}
+.fault{font-size:12px;border-radius:20px;padding:6px 12px}
+main{grid-template-columns:minmax(340px,390px) minmax(0,1fr);gap:16px;padding:16px 24px;align-items:stretch}
+.panel{border-radius:10px;padding:20px 22px;box-shadow:0 14px 34px #0004,inset 0 1px #ffffff0c}
+.panel::before,.panel::after{display:none}.k{font-family:var(--sans);font-size:12px;font-weight:600;letter-spacing:.05em;color:#acbab6}
+.gauge-head .k,.op-head .k{color:#d6e0dc;font-size:13px}.readout-row{min-height:150px;margin-top:12px}
+.pos{font-size:clamp(42px,4vw,60px);overflow-wrap:anywhere}.unit{font-size:12px;color:#b6c3bf}
+.travel{width:96px}.travel-track{width:24px;background:#101619;border-radius:5px}.travel-fill{top:0;bottom:auto;background:linear-gradient(180deg,#ffc05a18,#ffc05a55)}
+.travel-cursor{top:calc(var(--fill, 0) * 100%);bottom:auto;transform:translateY(-50%)}
+.travel-pct{font-size:11px;border:1px solid #78613a;background:#ffc05a12;border-radius:20px;padding:5px 9px;color:#ffd38a}.travel-pct.safe{color:#b5dec4;border-color:#496b59}
+.travel-cap{font-size:11px;color:#b5c1bd}
+.metrics{gap:1px;border-radius:7px;margin-top:16px}.metric{background:#20282b;padding:12px 14px}.metric .v{font-size:20px;color:#f2f6f3}.metric .k{font-size:11px}
+.ain-strip{height:auto;min-height:44px;flex-wrap:wrap;padding:8px 12px;background:#20282b;border-radius:7px}.ain-strip .sub,.ain-strip .time{color:#a6b3af}
+.divider{margin:16px 0}.btn{border-radius:6px;font-weight:600}.btn:disabled,.jog button:disabled{opacity:.48}
+.servo-row,.aux-row{gap:9px}.btn-danger{color:#fff;background:#873b39;border-color:#d86a62}.btn-danger:hover:not(:disabled){background:#a84640;border-color:#ff8076}
+#halt{border-color:#aa8958;color:#ffdb9e}#park{color:#ecd3aa}#zero{color:#b8c4c0}
+.op-panel{gap:17px}.op-head{margin-bottom:10px}.op-head .note{font-family:var(--sans);font-size:12px;color:#aab7b3}
+.jog{gap:12px}.jog button{height:clamp(130px,20vh,190px);border-radius:8px;font-size:19px;gap:9px;background:linear-gradient(180deg,#293235,#20272a);border-color:#465358}
+.jog button .glyph{font-size:28px;color:#ffc05a}.jog button .sub{font-family:var(--sans);font-size:12px;color:#bcc8c4}
+.speed-val{font-size:14px}.goto-row input{background:#12191b}.modes .btn{height:42px;font-size:13px}.hint{color:#bdc7c3;border-color:#806a45}
+.op-foot{gap:24px;padding-top:15px}.op-foot .mono{color:#c6d1cd}
+.logbar{padding:0 24px 18px}.logbar .head .tail{color:#8c9995}#log{height:84px;border-radius:7px;background:#111719;border-color:#303a3d;color:#b6c4bf;font-size:12px}
+@media (max-width:900px){main{grid-template-columns:minmax(0,1fr);padding:12px 16px}.op-panel{order:0}.topbar{padding:12px 16px}.logbar{padding:0 16px 16px}.jog button{height:140px}}
+@media (max-width:480px){.top-status{width:100%;margin-left:0}.top-status #reconnect{margin-left:auto}.panel{padding:16px}.pos{font-size:42px}.op-foot{gap:12px}.speed-row{flex-direction:column;align-items:stretch}.speed-val{text-align:left;min-width:0}}
+
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">AGD200</span>
+    <span class="brand-sub">音圈电机 · 单轴控制台</span>
+  </div>
+  <span class="top-meta">单轴运动控制 / 实时状态</span>
+  <div class="top-status">
+    <span class="led" id="dot"></span>
+    <span class="conn" id="conn">未连接</span>
+    <span class="fault" id="fault">—</span>
+    <button id="reconnect" class="btn btn-ghost">重连</button>
+  </div>
+</header>
+
+<main>
+  <!-- 左：仪表 -->
+  <section class="panel gauge-panel">
+    <div class="gauge-head">
+      <span class="k">当前位置</span>
+      <span class="travel-pct" id="travelPct">—</span>
+    </div>
+
+    <div class="readout-row">
+      <div class="readout">
+        <div class="pos" id="pos">—</div>
+        <div class="unit" id="posUm">counts</div>
+      </div>
+
+      <div class="travel" id="travel" title="整个可用行程内的绝对位置">
+        <span class="travel-cap" id="limRev">—</span>
+        <div class="travel-track">
+          <div class="travel-fill"></div>
+          <div class="travel-cursor"></div>
+        </div>
+        <span class="travel-cap" id="limFwd">—</span>
+      </div>
+    </div>
+
+    <div class="metrics">
+      <div class="metric"><div class="k">速度参考 counts/s</div><div class="v" id="vel">—</div></div>
+      <div class="metric"><div class="k">电流 mA</div><div class="v" id="curr">—</div></div>
+      <div class="metric"><div class="k">位置误差</div><div class="v" id="perr">—</div></div>
+      <div class="metric"><div class="k">运动状态</div><div class="v" id="motion">—</div></div>
+    </div>
+
+    <div class="ain-strip" id="ainBox">
+      <span class="k">模拟输入</span>
+      <span class="v" id="ain">—</span><span class="u">mV</span>
+      <span class="sub" id="ainSub">通道 1 · 未标定</span>
+      <span class="time" id="ainTime">—</span>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="servo-row">
+      <button id="enable" class="btn btn-ok">伺服开</button>
+      <button id="disable" class="btn">伺服关</button>
+    </div>
+    <div class="aux-row">
+      <button id="halt" class="btn">停止</button>
+    <button id="estop" class="btn btn-danger">急停</button>
+      <button id="clear" class="btn">清故障</button>
+    </div>
+    <button id="park" class="btn">归位到底并关闭伺服</button>
+    <button id="zero" class="btn">底部调零</button>
+  </section>
+
+  <!-- 右：操作 -->
+  <section class="panel op-panel">
+    <div class="op-block">
+      <div class="op-head">
+        <span class="k">点动</span>
+        <span class="note">按住运行 · 松开停止</span>
+      </div>
+      <div class="jog">
+        <button id="back" class="up">
+          <span class="glyph">↑</span>
+          后退
+          <span class="sub">位置减小 · 抬起</span>
+        </button>
+        <button id="fwd" class="down">
+          <span class="glyph">↓</span>
+          前进
+          <span class="sub">位置增大 · 下压</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="op-block">
+      <div class="op-head">
+        <span class="k">点动速度</span>
+      </div>
+      <div class="speed-row">
+        <input type="range" id="speed" min="200" max="20000" step="100" value="5000" aria-label="点动速度">
+        <span class="speed-val" id="speedVal">5000</span>
+      </div>
+    </div>
+
+    <div class="op-block">
+      <div class="op-head">
+        <span class="k">绝对定位</span>
+        <span class="note">单位 counts</span>
+      </div>
+      <div class="goto-row">
+        <input type="number" id="target" placeholder="目标位置" aria-label="目标位置">
+        <button id="goto" class="btn btn-accent">开始定位</button>
+      </div>
+    </div>
+
+    <div class="op-block">
+      <div class="op-head">
+        <span class="k">控制模式</span>
+      </div>
+      <div class="modes">
+        <button id="mPos" class="btn on">位置模式</button>
+        <button id="mCurr" class="btn">电流模式</button>
+        <button id="mForce" class="btn">力控模式</button>
+      </div>
+      <div class="hint">力控模式需模拟力反馈，当前接线使能会报 1046；没有传感器时用电流模式。</div>
+    </div>
+
+    <div class="op-foot">
+      <div class="cell"><span class="k">软限位</span><span class="mono" id="limits">—</span></div>
+      <div class="cell"><span class="k">行程</span><span class="mono" id="stroke">—</span></div>
+    </div>
+  </section>
+</main>
+
+<div class="logbar">
+  <div class="head">
+    <span class="k">操作记录</span>
+    <span class="tail">最近 60 条</span>
+  </div>
+  <pre id="log"></pre>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let speed = 5000;
+let busy = false;
+let build = null;
+
+function setText(id, v){
+  const el = $(id), s = String(v);
+  if (el.textContent !== s) el.textContent = s;
+}
+function speedText(v){
+  return `${v} <small>counts/s</small> · ${(v * 0.05 / 1000).toFixed(3)} mm/s`;
+}
+
+function stamp(){
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function log(msg, kind){
+  const line = `[${stamp()}] ${msg}`;
+  const el = document.createElement('div');
+  if (kind) el.className = kind;
+  el.textContent = line;
+  const box = $('log');
+  box.appendChild(el);
+  while (box.children.length > 60) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function get(url){
+  try{
+    const r = await fetch(url, {cache:'no-store'});
+    return await r.json();
+  }catch(e){ return {connected:false, error:String(e)}; }
+}
+async function post(url, body){
+  try{
+    const r = await fetch(url, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body||{})
+    });
+    return await r.json();
+  }catch(e){ return {ok:false, error:String(e)}; }
+}
+
+/* ---------- 状态轮询 ---------- */
+let wasConnected = null;
+async function poll(){
+  const q = currentJog ? ('?id=' + encodeURIComponent(currentJog.id)) : '';
+  const s = await get('/api/status' + q);
+  if (s && s.build){
+    if (build && build !== s.build){ location.reload(); return; }
+    build = s.build;
+  }
+  render(s);
+  setTimeout(poll, 200);
+}
+
+/* 行程标尺：把当前位置画成整段行程里的一个比例 */
+function renderTravel(s){
+  const el = $('travel');
+  if (s.pos === null || s.pos === undefined ||
+      s.rev === null || s.rev === undefined ||
+      s.fwd === null || s.fwd === undefined){
+    el.style.setProperty('--fill', '0');
+    setText('travelPct', '位置未知');
+    $('travelPct').classList.remove('safe');
+    $('travelPct').title = '位置或限位未知';
+    setText('limRev', '—'); setText('limFwd', '—');
+    setText('limits', '—'); setText('stroke', '—');
+    return;
+  }
+  const span = s.fwd - s.rev;
+  const ratio = span > 0 ? (s.pos - s.rev) / span : 0;
+  const clamped = Math.min(1, Math.max(0, ratio));
+  el.style.setProperty('--fill', clamped.toFixed(4));
+  el.classList.toggle('over', !!s.outside_limit);
+  setText('limFwd', s.fwd);
+  setText('limRev', s.rev);
+  // 距最下方 = 距正向限位（探针压到底那一端），直接决定能不能安全卸力
+  const gapCounts = s.fwd - s.pos;
+  const gapMm = gapCounts * 0.05 / 1000;
+  setText('travelPct', `距下方 ${gapMm.toFixed(2)} mm`);
+  $('travelPct').classList.toggle('safe', gapCounts >= 0 && gapCounts <= 3000);
+  $('travelPct').title = gapCounts >= 0 && gapCounts <= 3000
+    ? '接近正向软限位；卸力还需要确认运动状态'
+    : `离最下方还有 ${gapCounts} counts（${gapMm.toFixed(2)} mm），此时卸力会掉下去`;
+  setText('limits', `${s.rev} … ${s.fwd}`);
+  setText('stroke', `${span} counts · ${(span * 0.05 / 1000).toFixed(2)} mm`);
+}
+
+/* 速度取三点中位数：单个采样会跳，但整体响应不滞后 */
+let velBuf = [];
+function smoothVel(v){
+  velBuf.push(v);
+  if (velBuf.length > 3) velBuf.shift();
+  const t = [...velBuf].sort((a, b) => a - b);
+  return t[Math.floor(t.length / 2)];
+}
+
+function render(s){
+  const on = !!s.connected;
+  $('dot').classList.toggle('on', on);
+  $('conn').textContent = on ? '已连接' : '未连接';
+  if (wasConnected !== on){
+    log(on ? '控制器已连接' : '控制器未连接', on ? 'ok' : 'err');
+    wasConnected = on;
+  }
+  const fault = s.fault;
+  setText('fault', on ? (fault == null ? '故障状态未知' : (fault ? `故障 ${fault} · ${s.fault_text}` : '无故障')) : '—');
+  $('fault').classList.toggle('bad', on && (fault == null || !!fault));
+
+  setText('pos', s.pos === null || s.pos === undefined ? '—' : s.pos);
+  $('pos').classList.toggle('warn', !!s.outside_limit);
+  setText('posUm', (s.pos === null || s.pos === undefined)
+      ? 'counts'
+      : `counts · ${(s.pos * 0.05).toFixed(1)} μm`
+        + (s.outside_limit ? ' · 超出限位' : ''));
+  renderTravel(s);
+
+  if (s.guard) log(s.guard, 'err');
+  const vRaw = s.vel;
+  setText('vel', vRaw === null || vRaw === undefined ? '—' : smoothVel(vRaw));
+  setText('curr', s.curr ?? '—');
+  setText('perr', s.pos_err ?? '—');
+  // AMotionStat 是位标志，加减速时会出现 41 这类组合值，统一归到「运动中」
+  let motionText = '—';
+  if (s.motion === 0) motionText = '停止';
+  else if (s.motion === 33) motionText = '到位';
+  else if (s.motion) motionText = '运动中';
+  setText('motion', on ? motionText : '—');
+
+  /* 模拟输入：读失败时后端会把旧值标成过期，这里明确显示，不冒充当前值 */
+  const mv = s.ain_mv;
+  setText('ain', mv === null || mv === undefined ? '—' : Number(mv).toFixed(1));
+  $('ainBox').classList.toggle('stale', !!s.ain_stale);
+  setText('ainSub', s.ain_stale
+    ? '读数已过期 · 不是当前值'
+    : `原始 ${s.ain_raw ?? '—'} LSB · 未标定`);
+  setText('ainTime', s.ain_ts
+    ? new Date(s.ain_ts * 1000).toLocaleTimeString('zh-CN', {hour12:false})
+    : '—');
+
+  const enabled = s.motor === 1;
+  $('enable').classList.toggle('on', enabled);
+  const lock = !on || busy;
+  ['enable','disable','clear','zero','back','fwd','goto'].forEach(id => $(id).disabled = lock);
+  $('estop').disabled = !on;
+  if (!enabled){ $('back').disabled = true; $('fwd').disabled = true; $('goto').disabled = true; }
+}
+
+/* ---------- 按钮 ---------- */
+$('reconnect').onclick = async () => {
+  log('尝试重连…');
+  const r = await post('/api/connect');
+  log(r.message || r.error || '完成', r.ok ? 'ok' : 'err');
+};
+
+$('enable').onclick = async () => {
+  busy = true;
+  const r = await post('/api/enable');
+  busy = false;
+  if (r.ok) log(`伺服开，位置 ${r.pos}`, 'ok');
+  else log(`伺服开失败：${r.error}`, 'err');
+};
+
+$('disable').onclick = async () => {
+  const r = await post('/api/disable');
+  if (r.ok) log(`伺服关，位置 ${r.pos}`, 'ok');
+  else log(`伺服关失败：${r.error}`, 'err');
+};
+
+/* 停止：只发 AStop，不碰使能。急停才卸力（高处会掉）。 */
+async function haltMotion(){
+  const r = await post('/api/jog/stop');
+  if (r.ok) log('已停止（伺服保持开启）');
+  else log(`停止失败：${r.error}`, 'err');
+}
+$('halt').onclick = haltMotion;
+
+/* Esc = 停止；不绑急停，避免手滑把力卸了 */
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !e.repeat){ e.preventDefault(); haltMotion(); }
+});
+
+$('estop').onclick = async () => {
+  const r = await post('/api/estop');
+  if (r.ok) log('急停命令已发出，请检查运动和伺服状态', 'err');
+  else log(`急停异常：${r.error}`, 'err');
+  if (r.warning) log(r.warning, 'err');
+};
+
+/* 高处卸力动子会因重力下落，所以先退到最低点再关伺服 */
+$('park').onclick = async () => {
+  if (!confirm('电机会低速退到最低点，然后卸力。\n过程可能需要几十秒，期间别断电。')) return;
+  busy = true;
+  log('正在退回最低点…');
+  const r = await post('/api/park');
+  busy = false;
+  if (r.ok){
+    log(r.moved ? `已退到 ${r.pos} 并卸力` : `本来就在最低处（${r.pos}），已卸力`, 'ok');
+  } else {
+    log(`归位失败：${r.error}`, 'err');
+  }
+};
+
+$('clear').onclick = async () => {
+  const r = await post('/api/fault/clear');
+  if (r.ok) log(`清故障：${r.before} → ${r.after}`, r.after ? 'err' : 'ok');
+  else log(`清故障失败：${r.error}`, 'err');
+};
+
+$('zero').onclick = async () => {
+  const cur = $('pos').textContent;
+  if (!confirm(`把当前位置 ${cur} 设为 0？\n软限位会跟着平移，行程长度不变。`)) return;
+  const r = await post('/api/zero');
+  if (r.ok) log(`调零：${r.old_pos} → 0，软限位 ${r.rev} ~ ${r.fwd}`, 'ok');
+  else log(`调零失败：${r.error}`, 'err');
+};
+
+/* 按住走 */
+/* 每个按钮自己记着本次按下的 ID，松手只停自己那一次。
+   两个按钮交替按的时候，不会拿对方的 ID 去停错。 */
+let jogSeq = 0;
+let currentJog = null;        // 最近一次点击动的 {id, dir}，只用于心跳
+const jogClearers = [];       // 各按钮的 UI 复位函数
+
+function newJogId(){
+  return 'j' + Date.now().toString(36) + '-' + (++jogSeq).toString(36);
+}
+
+function hold(btn, dir){
+  let myId = null;
+
+  const clearUi = () => btn.classList.remove('active');
+  const clearOthers = () => {
+    jogClearers.forEach(fn => { if (fn !== clearUi) fn(); });
+  };
+
+  const start = async (e) => {
+    e.preventDefault();
+    if (myId) return;                 // 自己已经按着
+    clearOthers();                    // 另一个按钮的按住状态作废
+    myId = newJogId();
+    currentJog = {id: myId, dir};
+    btn.classList.add('active');
+    const r = await post('/api/jog/start', {dir, speed, id: myId});
+    if (!r.ok){
+      clearUi();
+      if (currentJog && currentJog.id === myId) currentJog = null;
+      myId = null;
+      log(`点动失败：${r.error}`, 'err');
+    } else {
+      log(`点动 ${dir > 0 ? '前进' : '后退'} ${r.speed} counts/s`);
+    }
+  };
+
+  const stop = async () => {
+    const id = myId;                  // 只用自己的 ID
+    if (!id) return;
+    myId = null;
+    clearUi();
+    if (currentJog && currentJog.id === id) currentJog = null;
+    const r = await post('/api/jog/stop', {id});
+    if (!r.ok) log(`停止请求失败：${r.error}`, 'err');
+    else if (r.stopped){
+      log((r.pos !== undefined && r.pos !== null) ? `已停止（位置 ${r.pos}）`
+                                                  : (r.note || '已停止'), 'ok');
+    } else {
+      log(`停止未确认：${r.reason || '仍在运动'}`, 'err');
+    }
+  };
+
+  btn.addEventListener('pointerdown', start);
+  btn.addEventListener('pointerup', stop);
+  btn.addEventListener('pointerleave', stop);
+  btn.addEventListener('pointercancel', stop);
+  window.addEventListener('blur', stop);
+
+  jogClearers.push(clearUi);
+}
+
+hold($('fwd'), 1);
+hold($('back'), -1);
+
+$('speed').oninput = () => {
+  speed = Number($('speed').value);
+  $('speedVal').innerHTML = speedText(speed);
+};
+$('speedVal').innerHTML = speedText(speed);
+
+$('goto').onclick = async () => {
+  const v = $('target').value.trim();
+  if (!v){ log('先填目标位置', 'err'); return; }
+  const r = await post('/api/move', {pos:Number(v), speed});
+  if (r.ok) log(`定位 ${r.from} → ${r.target}，${r.speed} counts/s`, 'ok');
+  else log(`定位失败：${r.error}`, 'err');
+};
+
+const modeButtons = {pos:$('mPos'), curr:$('mCurr'), force:$('mForce')};
+function markMode(name){
+  Object.entries(modeButtons).forEach(([k, b]) => b.classList.toggle('on', k === name));
+}
+async function switchMode(name){
+  if (name === 'force' && !confirm('力控模式当前接线会在使能时报 1046，确定要切？')) return;
+  markMode(name);
+  log(`切换模式：${name}`);
+  const r = await post('/api/mode', {mode:name});
+  if (r.ok){
+    if (r.warning) log(r.warning, 'err');
+    else log(`模式已切换，伺服${r.motor === 1 ? '开启' : '关闭'}`, 'ok');
+  } else log(`切换失败：${r.error}`, 'err');
+}
+$('mPos').onclick = () => switchMode('pos');
+$('mCurr').onclick = () => switchMode('curr');
+$('mForce').onclick = () => switchMode('force');
+
+/* 关页面/刷新时尽量送一次停止；后端还有看门狗兜底 */
+window.addEventListener('beforeunload', () => {
+  if (currentJog){
+    try{
+      navigator.sendBeacon('/api/jog/stop',
+        new Blob([JSON.stringify({id: currentJog.id})], {type:'application/json'}));
+    }catch(e){}
+  }
+});
+
+log('面板就绪');
+poll();
+</script>
+</body>
+</html>
