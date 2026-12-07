@@ -59,3 +59,17 @@ Windows x64，Python 3.13、pythonnet/CoreCLR、PCSuite 14，`api_bridge/_about/
 `bridge/agd_link.py` 是纳入仓库的 14.0 桥接副本，连接前取得机器级所有权，只有确认断连后清除状态并放锁。Fake 多进程测试不依赖仓库外桥接文件。真实连接仍需 `upl_build.py` 和合法安装的 PCSuite，尚未打包到安装版。旧版 `server.py`、项目外 `api_bridge/agd_link.py` 与已安装面板仍不使用此协议，不能据此保证跨版本互斥。
 
 生产默认路径固定为 ProgramData/AGD200/locks/controller.lock。目录或状态文件缺失、损坏、读写权限不足、状态为未知时拒绝连接。安装初始化和恢复尚未实现，不自动创建或清除状态文件；多账户 ACL 及实际安装互斥尚未验证。
+
+## Sprint 1.5 项目外入口迁移状态
+
+项目外 `api_bridge/agd_link.py` 已改为从本仓库的 `bridge.agd_link` 导入 Link，缺少仓库时直接报错，不回退到旧连接实现。该入口依赖预先经过受控初始化的 ProgramData 状态文件；当前初始化和恢复尚未实现，因此默认拒绝真实连接。项目外兼容文件本身不在本 Git 仓库，部署到其他电脑还需要单独纳入安装流程。
+
+旧 `server.py` 的 12.1.1 `agito_bridge.session`、项目外 `upl_build.py` 在线连接以及已安装版本仍有旧锁入口。旧桥接以 contextmanager 实现关闭，断连异常会退出生成器，不能简单外包新锁后声称支持断连重试。需先重构其会话生命周期并覆盖 Fake 故障注入，再迁移和部署所有入口。现阶段跨版本不具备统一锁保证。
+
+## Sprint 1.5-A 兼容入口与后端迁移审查
+
+项目外 `api_bridge/agd_link.py` 转发到本仓库 `bridge.agd_link.Link`。Link 增加连接、断连中、断连未知和断开状态；`is_connected` 在未知时返回 None。连接、收发和关闭由同一对象的可重入锁串行，断连异常保持 API、机器级锁和待重试对象。兼容入口文件位于仓库外，需要后续纳入安装和版本化分发。
+
+`server.py` 当前使用 12.1.1 的 `ab.session`、`read_value`、`action`、`bulk_read`、`ctl.GetIO(axis)`，还通过 `call_raw` 调用 SDK 的使能、模式、清故障与 SetPosition 方法。14.0 Link 当前只提供文本 SendReceive，并未证明批量响应、模拟输入的 mV 语义、各模式及动作返回值与上述接口等价。不能简单替换 import 或把读取失败解释成 0。迁移需先为这些入口建立可注入适配器、明确逐项映射和错误传播，验证采集时序及原有退出安全测试，再接入 14.0 实现。仍需协调 UPL 状态未知时的退出策略。当前服务依然使用旧桥接，机器级所有权尚未覆盖。
+
+基线提交 `9df28488e0165390fec4082f8a531a0c682131bb` 已执行 GitHub Actions workflow_dispatch，运行 47766868396 成功。该结果不覆盖此后本地修改。

@@ -38,6 +38,9 @@ jobs:
       - name: Test bridge lock lifecycle
         run: python -X utf8 -m unittest discover -s tests -p test_link_process_lock.py -v
 
+      - name: Test legacy bridge lifecycle
+        run: python -X utf8 -m unittest discover -s tests -p test_link_lifecycle.py -v
+
       - name: Test session lifecycle
         run: python -X utf8 -m unittest discover -s tests -p test_aa_comm_session.py -v
 

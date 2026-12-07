@@ -12,6 +12,9 @@
 import os
 import sys
 import time
+from enum import Enum
+from functools import wraps
+from threading import RLock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -36,6 +39,22 @@ def retry_pending_disconnects():
     return errors
 
 
+class SessionState(str, Enum):
+    DISCONNECTED = "disconnected"
+    CONNECTING = "connecting"
+    CONNECTED = "connected"
+    DISCONNECTING = "disconnecting"
+    DISCONNECT_UNKNOWN = "disconnect_unknown"
+
+
+def _serialized(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._io_lock:
+            return method(self, *args, **kwargs)
+    return wrapped
+
+
 class Link:
     """控制器直连会话。with 退出时自动断开。"""
 
@@ -47,19 +66,26 @@ class Link:
         self.connected = False
         self._guard = None
         self._disconnect_unknown = False
+        self._io_lock = RLock()
+        self.state = SessionState.DISCONNECTED
 
     @property
     def is_connected(self):
-        return self.connected
+        with self._io_lock:
+            if self.state == SessionState.DISCONNECT_UNKNOWN:
+                return None
+            return self.state == SessionState.CONNECTED
 
     # ---------- 生命周期 ----------
 
+    @_serialized
     def open(self):
         if self._guard is not None:
             raise RuntimeError("此 Link 已持有控制器会话")
         guard = ControllerOwnership()
         guard.acquire()
         self._guard = guard
+        self.state = SessionState.CONNECTING
         try:
             self._open()
         except BaseException as exc:
@@ -68,6 +94,7 @@ class Link:
             except Exception as close_error:
                 exc.add_note("连接清理失败：%s" % close_error)
             raise
+        self.state = SessionState.CONNECTED
         return self
 
     def _open(self):
@@ -126,6 +153,7 @@ class Link:
     def _disconnect(self):
         api = self.api
         self.connected = False
+        self.state = SessionState.DISCONNECTING
         if api is None:
             return
         try:
@@ -136,18 +164,26 @@ class Link:
                 raise RuntimeError("Disconnect 后 IsConnected 仍为 True")
         except BaseException:
             self._disconnect_unknown = True
+            self.state = SessionState.DISCONNECT_UNKNOWN
             _PENDING_CLOSE.add(self)
             raise
         self.api = None
         self._disconnect_unknown = False
 
+    @_serialized
     def close(self):
         # Do not release the OS lock until the existing API confirms disconnect.
         self._disconnect()
         guard = self._guard
         if guard is not None:
-            guard.confirm_closed()
+            try:
+                guard.confirm_closed()
+            except BaseException:
+                self.state = SessionState.DISCONNECT_UNKNOWN
+                _PENDING_CLOSE.add(self)
+                raise
             self._guard = None
+        self.state = SessionState.DISCONNECTED
         _PENDING_CLOSE.discard(self)
 
     def __enter__(self):
@@ -164,9 +200,10 @@ class Link:
 
     # ---------- 收发 ----------
 
+    @_serialized
     def _send(self, text, timeout_ms=3000, msg_type="Regular"):
-        if not self.connected:
-            raise RuntimeError("控制器会话未打开")
+        if self.state != SessionState.CONNECTED or not self.connected:
+            raise RuntimeError("控制器会话未打开或状态未知")
         mt = self._System.Enum.Parse(self._MsgType, msg_type)
         args = self._System.Array[self._System.Object]([
             self._System.String(text), mt, self._System.Int32(timeout_ms)])
