@@ -36,10 +36,18 @@
 
 `True` 为已连接，`False` 仅能在明确断开时用于重连决策，`None` 代表断连未知，禁止使用 `if not link.is_connected` 合并两者。通讯断开不代表 UPL 程序停止。设备、运动或 IO 状态不可读时不得转成成功或安全值。
 
-已发现当前 14.0 `Link.num` 的默认参数为 0，解析 `ERR 21` 返回 0；旧 `action` 可能返回 `(True,'ERR 21')`，因此 `server.need()` 只看 bool 的既有行为也需单独审查。旧 `clear_fault` 和模式切换存在 `fault or 0`，可能将未知故障变成零。旧零点调整的第二次限位写入失败时，已有第一次写入未必回滚。旧 `session` 在断连异常时生成器清理结束，与可重试关闭之间的关系需要修复。上述发现是源码风险，不是已在设备上复现。
+审计基线中 14.0 `Link.num` 默认参数为 0，解析 `ERR 21` 返回 0；Sprint 1.5-B-1 已改为解析失败抛错、保留小数；旧 `action` 可能返回 `(True,'ERR 21')`，因此 `server.need()` 只看 bool 的既有行为也需单独审查。旧 `clear_fault` 和模式切换存在 `fault or 0`，可能将未知故障变成零。旧零点调整的第二次限位写入失败时，已有第一次写入未必回滚。旧 `session` 在断连异常时生成器清理结束，与可重试关闭之间的关系需要修复。上述发现是源码风险，不是已在设备上复现。
 
 ## Fake 测试与后续验收
 
-`python -m unittest discover -s tests -p test_sdk_audit_fake.py -v` 注入 Fake 12.1.1/14.0 SDK，检查整数、ERR、批量长度、原始动作返回和默认值差异。12.1.1 桥接位于仓库外，缺失时该组会显式跳过，不能当成通过；Fake 不能证明真实 SDK 或硬件语义。已有安全回归覆盖现有后端逻辑，不代表跨版本兼容。
+`python -m unittest discover -s tests -p test_sdk_audit_fake.py -v` 注入 Fake 12.1.1/14.0 SDK，检查整数、ERR、批量长度、原始动作返回和默认值差异。目前使用仓库内的 12.1.1 包装器行为 fixture，不依赖仓库外源码。Fixture 是审计时记录的行为，不能证明它与未来的旧桥接修改始终一致；Fake 不能证明真实 SDK 或硬件语义。已有安全回归覆盖现有后端逻辑，不代表跨版本兼容。
 
 下一步先建立不连接设备的适配器契约和双向测试，覆盖超时、响应格式、通信丢失、采样陈旧、命令拒绝、部分写入和关闭失败。现场验证前保持 `PARK_VERIFIED=False`、下载锁定，未证实接口不映射为可操作功能。
+
+## Sprint 1.5-B-1 适配层状态
+
+`core/aa_comm/adapter` 定义读取和动作结果、解析函数及能力状态。单读、批量、IO、动作、模式和调零均为 unverified，LegacyAdapter 直接拒绝设备操作。`classify_action` 对传输失败或 ERR 返回失败，对其他回复保持未知，不声称控制器接受或物理动作完成。`read_response` 将超时等异常转换为无效读取结果。结果解析与真实设备验证相互独立。
+
+`Link.num(key)` 现在返回有限浮点数，空值、ERR、非数值与非有限数值抛 ValueError，通信异常继续向上传递。原有 `default` 参数和整数截断行为已移除，调用方必须处理错误并按业务决定整数转换。当前项目外检索未发现使用 `Link.num(key, default)` 的调用；外部第三方兼容性未知。
+
+审计 Fake 测试使用仓库内 `tests/fixtures/legacy_contract.py`，该 fixture 是根据旧桥接记录的契约示例，不能证明实际设备或者未来旧桥接版本的等价性。旧版 `server.py` 尚未接入适配器。

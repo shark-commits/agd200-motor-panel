@@ -44,6 +44,12 @@ jobs:
       - name: Test session lifecycle
         run: python -X utf8 -m unittest discover -s tests -p test_aa_comm_session.py -v
 
+      - name: Test adapter and SDK contract fixtures
+        run: |
+          python -X utf8 -m unittest discover -s tests -p test_legacy_adapter.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 -m unittest discover -s tests -p test_sdk_audit_fake.py -v
+
       - name: Set up .NET SDK
         uses: actions/setup-dotnet@v4
         with:

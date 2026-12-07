@@ -215,11 +215,13 @@ class Link:
         """读参数，返回字符串原值。"""
         return self._send(key)
 
-    def num(self, key, default=0):
-        try:
-            return int(float(self.rd(key)))
-        except (TypeError, ValueError):
-            return default
+    def num(self, key):
+        """Return a finite number, or raise when the response cannot be parsed."""
+        from core.aa_comm.adapter.legacy_adapter import parse_read
+        result = parse_read(self.rd(key))
+        if not result.success:
+            raise ValueError(result.error + ': ' + result.raw_response)
+        return result.value
 
     def wr(self, command):
         """写参数或发命令，返回回复文本。"""
