@@ -47,3 +47,15 @@ Windows x64，Python 3.13、pythonnet/CoreCLR、PCSuite 14，`api_bridge/_about/
 `core/aa_comm_session.py` 定义了注入式 transport 的串行化和生命周期接口。Fake 测试覆盖重复连接、并发收发、断开未确认和失败后的清理。此接口尚未连接 14.0 SDK，也未接入 `server.py` 或 `agd_link.py`，目前不提供进程间唯一性保证。
 
 `agd_link.Link.close()` 在断连失败时仍释放 `connection_guard`，迁移到实际 14.0 transport 前必须修正并验证跨进程失败闭锁。状态、模拟输入、运动命令和 12.1.1 API 的语义差异仍需逐项对照；当前阶段不修改现有设备路径。
+
+## Sprint 1.3 机器级所有权原型
+
+`core/aa_comm/process_lock.py` 使用 ProgramData 下的 AGD200/locks/controller.lock。独占文件锁只约束采用同一路径和协议的进程。锁内持久标记 0 表示上次确认释放，1 表示已有会话或状态未知。首次创建、空文件及非 0 均视为未知并拒绝。取得锁后先写入并同步 1，只有调用方取得可信的断连确认后才能调用 `confirm_closed()` 写入 0。进程崩溃释放 OS 锁但保留 1。
+
+这是离线原型，尚未接到 `agd_link.py`、旧桥接或安装版，也没有生产恢复命令。新部署的初始状态和崩溃后的核验恢复流程、ProgramData 多账户 ACL 配置、身份与防篡改必须先设计验证。不要手工写入 0 冒充远端断连确认。非参与方例如 PCSuite 不受此锁约束。不同目录的测试使用隔离的临时锁目录和源码副本，不连接控制器。
+
+## Sprint 1.4 仓库内桥接试接入
+
+`bridge/agd_link.py` 是纳入仓库的 14.0 桥接副本，连接前取得机器级所有权，只有确认断连后清除状态并放锁。Fake 多进程测试不依赖仓库外桥接文件。真实连接仍需 `upl_build.py` 和合法安装的 PCSuite，尚未打包到安装版。旧版 `server.py`、项目外 `api_bridge/agd_link.py` 与已安装面板仍不使用此协议，不能据此保证跨版本互斥。
+
+生产默认路径固定为 ProgramData/AGD200/locks/controller.lock。目录或状态文件缺失、损坏、读写权限不足、状态为未知时拒绝连接。安装初始化和恢复尚未实现，不自动创建或清除状态文件；多账户 ACL 及实际安装互斥尚未验证。
